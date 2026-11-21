@@ -20,12 +20,15 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from typing import Any, Callable, Optional
 
+from pathlib import Path
+
 from telegram import BotCommand, Update
 from telegram.constants import ChatAction, ParseMode
 from telegram.error import BadRequest
 from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
 
 from . import config
+from . import report as R
 from .coach import Coach, OpenAILLM
 from .store import Store
 from .tools import Tools
@@ -42,13 +45,15 @@ HELP = """我是你的 Garmin AI 教練。直接打字就能聊，問題會連�
 /status  今天的身體狀況
 /activities  最近的訓練
 /splits [activity_id]  某次訓練的每圈/每公里分段（不經過模型，免費）
+/report [activity_id|year|all]  產生給 ChatGPT 讀的完整報告檔（Markdown），直接傳到這裡；不給參數 = 最近一次訓練
 /tools  這段對話呼叫過哪些工具
 /cost  今天與本月的 AI 費用（含網路搜尋）
 /web [id]  網路搜尋紀錄；給 id 看那一筆的完整內容
 /model  看或切換分流：auto（自動）/ simple（全用便宜模型）/ deep（全用深入模型）
 /help  這份說明
 
-沒講話超過 %d 分鐘會自動結束並整理記憶；之後再打字就自動開新對話（會再同步一次）。"""
+沒講話超過 %d 分鐘會自動結束並整理記憶；之後再打字就自動開新對話（會再同步一次）。
+bot 也會定時同步 Garmin；練完上傳手錶後，新訓練的報告會自動寫進報告資料夾並傳一份到這裡。"""
 
 
 # ---------------------------------------------------------------- 文字格式
@@ -161,6 +166,7 @@ class CoachService:
         self.unauth_seen: dict[int, float] = {}            # 未授權者上次被回覆的時間（限流）
         self.modes: dict[int, str] = {}                    # chat_id -> auto/simple/deep（/model 設定，跨對話保留）
         self.last_sync: float = 0.0                        # 上次成功同步 Garmin 的 epoch 秒（開新對話時自動同步，冷卻內略過）
+        self.pending_reports: list[dict[str, Any]] = []    # 同步後新產生、還沒傳給使用者的訓練報告（bot 取走後清空）
 
     async def run(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         loop = asyncio.get_running_loop()
@@ -327,15 +333,69 @@ class CoachService:
         store = self._store()
         end = date.today()
         start = end - timedelta(days=days - 1)
+        new_ids: list[int] = []
         nd = S.sync_daily(client, store, start, end)
-        na = S.sync_activities(client, store, start, end)
+        na = S.sync_activities(client, store, start, end, collect=new_ids)
         self.last_sync = time.time()
+        rep = self._reports(store, new_ids)
         latest = store.latest_activity()
         line = ""
         if latest:
             a = latest.model_dump() if hasattr(latest, "model_dump") else dict(latest)
             line = f"\n最新：{a.get('name')} {str(a.get('start_time', ''))[:16]}  {round((a.get('distance_m') or 0) / 1000, 2)} km  HR {a.get('avg_hr')}"
-        return f"同步完成：每日 {nd} 天、訓練 {na} 筆已更新{line}"
+        note = f"、報告 {len(rep['sessions'])} 份" if rep and rep["sessions"] else ""
+        return f"同步完成：每日 {nd} 天、訓練 {na} 筆已更新{note}{line}"
+
+    def _reports(self, store: Store, new_ids: list[int]) -> Optional[dict[str, Any]]:
+        """同步後寫報告（report.after_sync）；新寫的單次報告排進 pending_reports 給 bot 傳給使用者。失敗只記 log。"""
+        if not config.REPORT_AUTO:
+            return None
+        try:
+            r = R.after_sync(store, new_ids)
+        except Exception:  # noqa: BLE001
+            log.exception("寫報告失敗")
+            return None
+        self.pending_reports.extend(r["sessions"])
+        return r
+
+    def auto_sync(self, days: int = 3) -> dict[str, Any]:
+        """定時同步（輕量）：只抓最近幾天的活動清單（1 次呼叫）；有新活動才補細節、重抓今昨兩天的每日資料並寫報告。"""
+        from . import sync as S
+        from .client import GarminClient
+
+        def no_mfa() -> str:
+            raise RuntimeError("Garmin 需要 MFA 驗證碼，請在電腦上執行 python -m garmin_coach login 後再試")
+
+        client = GarminClient(prompt_mfa=no_mfa)
+        client.login()
+        store = self._store()
+        end = date.today()
+        new_ids: list[int] = []
+        S.sync_activities(client, store, end - timedelta(days=days - 1), end, collect=new_ids)
+        if new_ids:
+            S.sync_daily(client, store, end - timedelta(days=1), end)
+            self.last_sync = time.time()
+        rep = self._reports(store, new_ids) if (new_ids or R.summary_stale()) else None
+        return {"new": new_ids, "reports": (rep or {}).get("sessions", []), "summary": (rep or {}).get("summary")}
+
+    def report(self, arg: Optional[str] = None) -> dict[str, Any]:
+        """/report：產生報告檔並回傳要傳送的檔案路徑。arg = 空/latest/活動 id/year/all。"""
+        store = self._store()
+        arg = (arg or "").strip().lower()
+        files: list[str] = []
+        lines: list[str] = []
+        if arg in ("", "latest", "all") or arg.isdigit():
+            r = R.write_session_report(store, int(arg) if arg.isdigit() else None)
+            files += [r["md"]] + ([r["csv"]] if r["csv"] else [])
+            lines.append(f"訓練報告：{r['name']}（{r['chars']:,} 字，逐秒 {r['samples']} 筆）")
+        if arg in ("year", "summary", "all", "年度", "總結"):
+            r = R.write_year_report(store)
+            files += [r["md"]] + ([r["csv"]] if r["csv"] else [])
+            lines.append(f"年度總結：{r['start']}~{r['end']}，{r['activities']} 筆活動（{r['chars']:,} 字）")
+        if not files:
+            lines.append("用法：/report（最近一次訓練）、/report 活動id、/report year（一年總結）、/report all")
+        lines.append(f"檔案也存在 {config.REPORT_DIR}")
+        return {"files": files, "text": "\n".join(lines)}
 
     def status(self) -> str:
         hs = Tools(self._store()).get_health_status()
@@ -391,11 +451,12 @@ class CoachBot:
         self.idle_minutes = idle_minutes
         self.svc = CoachService()
         self._idle_task: Optional[asyncio.Task] = None
+        self._sync_task: Optional[asyncio.Task] = None
         self.app = Application.builder().token(token).post_init(self._post_init).post_shutdown(self._post_shutdown).build()
         for cmd, fn in [("start", self.cmd_help), ("help", self.cmd_help), ("new", self.cmd_new),
                         ("continue", self.cmd_continue), ("end", self.cmd_end), ("status", self.cmd_status),
                         ("activities", self.cmd_activities), ("tools", self.cmd_tools), ("cost", self.cmd_cost), ("model", self.cmd_model),
-                        ("splits", self.cmd_splits), ("web", self.cmd_web)]:
+                        ("splits", self.cmd_splits), ("web", self.cmd_web), ("report", self.cmd_report)]:
             self.app.add_handler(CommandHandler(cmd, fn))
         self.app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, self.on_text))
 
@@ -405,9 +466,13 @@ class CoachBot:
             BotCommand("continue", "接續上一段對話"), BotCommand("end", "結束對話並整理記憶"),
             BotCommand("status", "今天身體狀況"), BotCommand("activities", "最近的訓練"),
             BotCommand("tools", "這段對話用過的工具"), BotCommand("cost", "今天/本月 AI 費用"), BotCommand("model", "分流 auto/simple/deep"),
-            BotCommand("splits", "某次訓練的分段表（免費）"), BotCommand("web", "網路搜尋紀錄 / 快取"), BotCommand("help", "說明"),
+            BotCommand("splits", "某次訓練的分段表（免費）"), BotCommand("report", "給 ChatGPT 讀的完整報告檔（最近一次 / year / all）"),
+            BotCommand("web", "網路搜尋紀錄 / 快取"), BotCommand("help", "說明"),
         ])
         self._idle_task = asyncio.create_task(self._idle_loop())   # 保留參考，避免被 GC
+        if config.AUTO_SYNC_MINUTES > 0:
+            self._sync_task = asyncio.create_task(self._auto_sync_loop())
+            log.info("定時同步 Garmin：每 %d 分鐘；報告目錄 %s", config.AUTO_SYNC_MINUTES, config.REPORT_DIR)
         try:
             stale = await self.svc.run(self.svc.finish_stale, self.idle_minutes)
             if stale:
@@ -419,6 +484,8 @@ class CoachBot:
     async def _post_shutdown(self, app: Application) -> None:
         if self._idle_task:
             self._idle_task.cancel()
+        if self._sync_task:
+            self._sync_task.cancel()
         self.svc.pool.shutdown(wait=False)
 
     # ---- 權限 ----
@@ -466,6 +533,7 @@ class CoachBot:
             log.exception("start 失敗")
             msg = f"開新對話失敗：{e}"
         await send(update, msg, as_html=False)
+        await self._flush_reports(update.effective_chat)
 
     async def cmd_continue(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await self._guard(update):
@@ -531,6 +599,58 @@ class CoachBot:
             f"分流模式：{cur}\n簡單問題 → {config.OPENAI_MODEL}\n深入問題 → {config.OPENAI_DEEP_MODEL or '（未設定，全用簡單模型）'}\n"
             f"改用 /model auto、/model simple（全用便宜）、/model deep（全用深入）")
 
+    async def cmd_report(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not await self._guard(update):
+            return
+        try:
+            async with Typing(update):
+                r = await self.svc.run(self.svc.report, context.args[0] if context.args else None)
+        except Exception as e:  # noqa: BLE001
+            log.exception("report 失敗")
+            await update.effective_chat.send_message(f"產生報告失敗：{e}")
+            return
+        await send(update, r["text"], as_html=False)
+        for path in r["files"]:
+            await self._send_file(update.effective_chat, path)
+
+    async def _send_file(self, chat: Any, path: str, caption: Optional[str] = None) -> None:
+        p = Path(path)
+        try:
+            with p.open("rb") as f:
+                await chat.send_document(document=f, filename=p.name, caption=caption)
+        except Exception:  # noqa: BLE001
+            log.exception("傳檔失敗 %s", path)
+
+    async def _flush_reports(self, chat: Any = None) -> None:
+        """把同步後新產生的訓練報告（svc.pending_reports）傳給使用者：給 chat 就傳到該對話，否則傳給白名單裡的數字 id。"""
+        if not config.REPORT_TELEGRAM:
+            self.svc.pending_reports.clear()
+            return
+        reports, self.svc.pending_reports = self.svc.pending_reports, []
+        for r in reports:
+            caption = f"新訓練報告：{r['name']}（{r['chars']:,} 字）— 丟給 ChatGPT 就能問；也存在報告資料夾"
+            if chat is not None:
+                await self._send_file(chat, r["md"], caption)
+                continue
+            for uid in sorted(self.allowed):
+                try:
+                    c = await self.app.bot.get_chat(uid)
+                    await self._send_file(c, r["md"], caption)
+                except Exception:  # noqa: BLE001
+                    log.exception("推送報告給 %s 失敗（對方要先跟 bot 講過話）", uid)
+
+    async def _auto_sync_loop(self) -> None:
+        """每 AUTO_SYNC_MINUTES 分鐘同步一次 Garmin（輕量），有新訓練就把報告傳給使用者。"""
+        while True:
+            await asyncio.sleep(config.AUTO_SYNC_MINUTES * 60)
+            try:
+                r = await self.svc.run(self.svc.auto_sync)
+                if r["new"]:
+                    log.info("定時同步：新活動 %s，報告 %d 份", r["new"], len(r["reports"]))
+                await self._flush_reports()
+            except Exception as e:  # noqa: BLE001
+                log.warning("定時同步失敗：%s", str(e)[:200])
+
     async def cmd_splits(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await self._guard(update):
             return
@@ -575,6 +695,7 @@ class CoachBot:
                     rid = await self.svc.run(self.svc.resume_id, self.idle_minutes)
                     head = await self.svc.run(self.svc.start, chat_id, None, rid)
                     await send(update, head + ("\n（上次沒結束，先接回來）" if rid else ""), as_html=False)
+                    await self._flush_reports(update.effective_chat)
                 reply, used, model, depth, reuse = await self.svc.run(self.svc.ask, chat_id, text)
         except Exception as e:  # noqa: BLE001
             log.exception("ask 失敗")

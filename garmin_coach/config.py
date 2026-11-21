@@ -70,6 +70,16 @@ TELEGRAM_ALLOWED_USERS = {int(x) for x in _tg_users if x.isdigit()}             
 TELEGRAM_ALLOWED_USERNAMES = {x.lower() for x in _tg_users if not x.isdigit()}      # 或 @username（可改名，較不嚴格）
 TELEGRAM_IDLE_MINUTES = int(os.getenv("TELEGRAM_IDLE_MINUTES", "30"))
 
+# 訓練報告（report.py）：給 ChatGPT 等 AI 讀的 Markdown。REPORT_DIR 建議指向 Dropbox 同步資料夾；預設專案內 briefs/
+REPORT_DIR = Path(os.getenv("REPORT_DIR") or BRIEF_DIR).expanduser()
+REPORT_AUTO = os.getenv("REPORT_AUTO", "1") == "1"                      # 同步到新訓練（有細節）就自動寫單次報告、年度總結隔天重寫
+REPORT_CSV = os.getenv("REPORT_CSV", "1") == "1"                        # 單次報告另附完整逐秒 CSV；年度總結另附活動清單 CSV
+REPORT_STEP_S = int(os.getenv("REPORT_STEP_S", "0"))                    # 報告內逐秒表的間距（秒）；0 = 依時長自動（≤30 分 15 秒、≤90 分 30 秒、其餘 60 秒）
+REPORT_SUMMARY_DAYS = int(os.getenv("REPORT_SUMMARY_DAYS", "365"))      # 年度總結涵蓋天數
+# Telegram bot 定時同步 Garmin（分鐘；0 = 關閉）：抓最近 3 天活動清單，有新訓練就補細節、寫報告，並把 Markdown 傳給白名單裡的數字 id
+AUTO_SYNC_MINUTES = int(os.getenv("AUTO_SYNC_MINUTES", "15"))
+REPORT_TELEGRAM = os.getenv("REPORT_TELEGRAM", "1") == "1"              # 自動同步到新訓練時把報告檔傳到 Telegram
+
 # Garmin 對短時間大量請求很敏感，每次呼叫間隔秒數
 API_PAUSE_SECONDS = float(os.getenv("GARMIN_API_PAUSE", "0.4"))
 

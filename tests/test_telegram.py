@@ -30,11 +30,15 @@ from tests.synth import ensure_test_db
 DB = ensure_test_db(_tmp("TEST_DB", ".db"))
 tb.Store = lambda: Store(DB)
 
+from garmin_coach import config
+config.REPORT_DIR = Path(tempfile.mkdtemp(prefix="garmin_coach_reports_"))   # 報告寫到暫存，不碰真實目錄
+
 class FakeChat:
     id = 777
-    def __init__(self): self.sent = []
+    def __init__(self): self.sent = []; self.files = []
     async def send_message(self, text, parse_mode=None): self.sent.append((parse_mode, text))
     async def send_chat_action(self, *a, **k): pass
+    async def send_document(self, document=None, filename=None, caption=None): self.files.append((filename, caption, len(document.read())))
 class FakeUser:
     def __init__(self, uid, username=None): self.id = uid; self.username = username
 class FakeUpdate:
@@ -76,5 +80,33 @@ async def main():
     bot.svc.sessions[777]["last"] -= 10_000
     assert bot.svc.idle_chats(30) == [777]
     chat = FakeChat(); await bot._finish_and_report(chat, 777); print("idle finish |", chat.sent[-1][1][:40])
+    # /report：最近一次 → 傳 .md（+ .csv）；/report year → 年度總結
+    u = FakeUpdate(42); await bot.cmd_report(u, Ctx()); print("report |", u.effective_chat.sent[-1][1].split("\n")[0], [f[0] for f in u.effective_chat.files])
+    assert u.effective_chat.files and u.effective_chat.files[0][0].endswith(".md") and u.effective_chat.files[0][2] > 1000 and "訓練報告" in u.effective_chat.sent[-1][1]
+    u = FakeUpdate(42); await bot.cmd_report(u, Ctx(["year"])); assert u.effective_chat.files[0][0] == "year_summary.md" and "年度總結" in u.effective_chat.sent[-1][1]
+    u = FakeUpdate(42); await bot.cmd_report(u, Ctx(["abc"])); assert not u.effective_chat.files and "用法" in u.effective_chat.sent[-1][1]
+    # 同步後推送：pending_reports → 傳到對話；REPORT_TELEGRAM=0 → 丟掉不傳
+    bot.svc.pending_reports = [{"name": "測試跑", "md": str(config.REPORT_DIR / "year_summary.md"), "chars": 123}]
+    chat = FakeChat(); await bot._flush_reports(chat); assert chat.files and "新訓練報告：測試跑" in chat.files[0][1] and not bot.svc.pending_reports
+    config.REPORT_TELEGRAM = False; bot.svc.pending_reports = [{"name": "x", "md": "nope.md", "chars": 1}]
+    chat = FakeChat(); await bot._flush_reports(chat); assert not chat.files and not bot.svc.pending_reports; config.REPORT_TELEGRAM = True
+    # 定時同步（假 Garmin）：有新活動 → 補當天每日資料、寫報告並排進 pending；沒新活動 → 不打每日、不寫
+    import garmin_coach.sync as GS, garmin_coach.client as GC
+    detailed = (await bot.svc.run(lambda: [a for a in bot.svc._store().recent_activities(20) if "activity" in a.sources]))[0]
+    calls = []
+    class FakeClient:
+        def __init__(self, *a, **k): pass
+        def login(self): calls.append("login")
+    def fake_acts(client, store, start, end, collect=None, **k):
+        calls.append("activities")
+        if collect is not None and NEW: collect.append(detailed.activity_id)
+        return len(NEW)
+    def fake_daily(client, store, start, end, **k): calls.append(f"daily:{(end - start).days + 1}"); return 2
+    GC.GarminClient, GS.sync_activities, GS.sync_daily = FakeClient, fake_acts, fake_daily
+    NEW = [1]; bot.svc.pending_reports = []; bot.svc.last_sync = 0
+    r = await bot.svc.run(bot.svc.auto_sync); print("auto_sync(new) |", calls, r["new"], len(r["reports"]))
+    assert calls == ["login", "activities", "daily:2"] and r["new"] == [detailed.activity_id] and len(r["reports"]) == 1 and bot.svc.pending_reports and bot.svc.last_sync > 0
+    NEW = []; calls.clear(); bot.svc.pending_reports = []
+    r = await bot.svc.run(bot.svc.auto_sync); assert calls == ["login", "activities"] and r["new"] == [] and r["reports"] == [] and not bot.svc.pending_reports
     print("TG TEST OK")
 asyncio.run(main())

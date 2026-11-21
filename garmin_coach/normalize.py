@@ -416,6 +416,7 @@ def normalize_activity(item: dict[str, Any], bundle: Optional[dict[str, Any]] = 
     effort = find_key(detail, "selfEvaluationPerceivedEffort") or find_key(item, "selfEvaluationPerceivedEffort")
     s.garmin_feeling = str(feeling) if feeling is not None else None
     s.garmin_perceived_effort = _int(effort)
+    s.is_pr = bool(item.get("isPR")) if item.get("isPR") is not None else None
 
     if detail:
         sources.append("activity")

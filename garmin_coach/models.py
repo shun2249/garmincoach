@@ -181,6 +181,7 @@ class TrainingSession(BaseModel):
     # --- 手錶上的自評（訓練後提示）---
     garmin_feeling: Optional[str] = None
     garmin_perceived_effort: Optional[int] = None
+    is_pr: Optional[bool] = None                  # Garmin 標記為個人紀錄（清單 isPR）
 
     splits: list[Split] = Field(default_factory=list)
     sources: list[str] = Field(default_factory=list)

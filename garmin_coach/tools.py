@@ -317,7 +317,8 @@ class Tools:
         idx = {d.get("key"): d.get("metricsIndex") for d in descs}
         want = {
             "hr": "directHeartRate", "speed": "directSpeed", "gap_speed": "directGradeAdjustedSpeed", "power": "directPower",
-            "cadence": "directRunCadence", "elev": "directElevation", "temp": "directAirTemperature",
+            "cadence": "directDoubleCadence", "cadence_half": "directRunCadence", "bike_cadence": "directBikeCadence",
+            "elev": "directElevation", "temp": "directAirTemperature",
             "stamina": "directAvailableStamina", "perf": "directPerformanceCondition", "dist": "sumDistance",
         }
         i_t = idx.get("sumDuration")
@@ -343,7 +344,9 @@ class Tools:
                 row["kph"] = round(avg("speed") * 3.6, 1)
             if avg("gap_speed") and s.sport and "run" in s.sport: row["gap_pace"] = fmt_pace(mps_to_pace(avg("gap_speed")))
             if avg("power"): row["power"] = round(avg("power"))
-            if avg("cadence"): row["cadence"] = round(avg("cadence"))
+            if avg("cadence"): row["cadence"] = round(avg("cadence"))                 # 每分鐘步數（雙腳）
+            elif avg("cadence_half"): row["cadence"] = round(avg("cadence_half") * 2)   # 舊裝置只有單腳值
+            if avg("bike_cadence"): row["cadence_rpm"] = round(avg("bike_cadence"))
             if avg("elev") is not None: row["elev"] = avg("elev")
             if avg("temp") is not None: row["temp"] = avg("temp")
             if avg("stamina") is not None: row["stamina"] = round(avg("stamina"))

@@ -55,10 +55,11 @@ def sync_daily(client: GarminClient, store: Store, start: date, end: date, force
 
 def sync_activities(client: GarminClient, store: Store, start: Optional[date] = None, end: Optional[date] = None,
                     limit: Optional[int] = None, with_details: bool = True, external: Optional[bool] = None,
-                    force: bool = False, list_only: bool = False) -> int:
+                    force: bool = False, list_only: bool = False, collect: Optional[list[int]] = None) -> int:
     """抓訓練活動。給日期範圍就用範圍，否則抓最近 limit 筆。
 
     list_only=True 只存清單欄位（0 次額外呼叫，適合回補一年歷史）；之後對重要活動再補細節。
+    collect 給一個 list 的話，這次新增/更新的 activity_id 會加進去（呼叫端拿去寫報告，report.after_sync）。
     """
     config.ensure_dirs()
     external = config.EXTERNAL_AQI if external is None else external
@@ -77,6 +78,8 @@ def sync_activities(client: GarminClient, store: Store, start: Optional[date] = 
                 dump_raw(raw_path, {"list_item": item})
             store.upsert_activity(normalize_activity(item, None))
             n += 1
+            if collect is not None:
+                collect.append(aid)
             continue
         bundle = client.fetch_activity_bundle(aid, with_details=with_details)
         dump_raw(config.RAW_DIR / "activities" / f"{aid}.json", {"list_item": item, **bundle})
@@ -89,6 +92,8 @@ def sync_activities(client: GarminClient, store: Store, start: Optional[date] = 
                 sess.sources.append("open_meteo_aqi")
         store.upsert_activity(sess)
         n += 1
+        if collect is not None:
+            collect.append(aid)
         log.info("activity %s %s %s %.1fkm HR=%s drift=%s%%  [%s]",
                  aid, sess.start_time, sess.sport, (sess.distance_m or 0) / 1000, sess.avg_hr,
                  sess.pa_hr_decoupling_pct, ",".join(sess.sources))
@@ -96,7 +101,7 @@ def sync_activities(client: GarminClient, store: Store, start: Optional[date] = 
 
 
 def fill_details(client: GarminClient, store: Store, min_km: float = 0, days: Optional[int] = None,
-                 limit: Optional[int] = None, external: Optional[bool] = None) -> int:
+                 limit: Optional[int] = None, external: Optional[bool] = None, collect: Optional[list[int]] = None) -> int:
     """替只有清單摘要（sources=["list"]）的活動補抓分段/區間/天氣/逐秒細節。
     min_km：只補至少這麼長的；days：只補最近 N 天的；兩者都給就是交集。由新到舊。"""
     config.ensure_dirs()
@@ -138,6 +143,8 @@ def fill_details(client: GarminClient, store: Store, min_km: float = 0, days: Op
                 sess.sources.append("open_meteo_aqi")
         store.upsert_activity(sess)
         n += 1
+        if collect is not None:
+            collect.append(aid)
         log.info("details %s %s %s %.1fkm HR=%s drift=%s%%  [%s]", aid, sess.start_time, sess.sport,
                  (sess.distance_m or 0) / 1000, sess.avg_hr, sess.pa_hr_decoupling_pct, ",".join(sess.sources))
     return n

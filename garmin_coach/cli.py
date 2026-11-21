@@ -46,16 +46,17 @@ def cmd_sync(args: argparse.Namespace) -> None:
         end = args.to or date.today()
         start = args.frm or (end - timedelta(days=args.days - 1))
         args.days_given = "--days" in sys.argv
+        new_ids: list[int] = []
         if args.what in ("all", "daily"):
             n = S.sync_daily(c, store, start, end, force=args.force)
             print(f"daily: {n} 天已更新")
         if args.what in ("all", "activities"):
             n = S.sync_activities(c, store, start, end, with_details=not args.no_details, force=args.force,
-                                  external=None if not args.no_external else False, list_only=args.list_only)
+                                  external=None if not args.no_external else False, list_only=args.list_only, collect=new_ids)
             print(f"activities: {n} 筆已更新")
         if args.what == "details":
             n = S.fill_details(c, store, min_km=args.min_km, days=args.days if args.days_given else None, limit=args.limit,
-                               external=None if not args.no_external else False)
+                               external=None if not args.no_external else False, collect=new_ids)
             print(f"details: {n} 筆補齊細節")
         if args.what in ("all", "physio"):
             S.sync_physio(c, store, end)
@@ -66,6 +67,13 @@ def cmd_sync(args: argparse.Namespace) -> None:
         if args.what in ("all", "history"):
             n = S.sync_history(c, store, days=max(args.days, 365))
             print(f"history: {n} 筆指標")
+        if config.REPORT_AUTO and not args.no_report:
+            from .report import after_sync
+            r = after_sync(store, new_ids)
+            for x in r["sessions"]:
+                print(f"報告: {x['md']}")
+            if r["summary"]:
+                print(f"年度總結: {r['summary']['md']}")
         print("資料庫統計:", store.counts())
 
 
@@ -120,6 +128,31 @@ def cmd_brief(args: argparse.Namespace) -> None:
         print(f"已寫入 {out}")
     else:
         print(text)
+
+
+def cmd_report(args: argparse.Namespace) -> None:
+    """給 ChatGPT 讀的 Markdown 報告（report.py）。預設寫到 REPORT_DIR（建議指向 Dropbox）。"""
+    from . import report as R
+    out = Path(args.out).expanduser() if args.out else None
+    with_csv = None if not args.no_csv else False
+    with Store() as store:
+        if args.report_cmd == "dir":
+            print(out or config.REPORT_DIR)
+            return
+        if args.report_cmd in ("session", "all"):
+            aid = None if args.report_cmd == "all" or args.activity_id in (None, "latest") else int(args.activity_id)
+            r = R.write_session_report(store, aid, out, step_s=getattr(args, "step", None) or None, with_csv=with_csv)
+            print(f"訓練報告: {r['md']}（{r['chars']:,} 字，逐秒 {r['samples']} 筆" + (f"，CSV {r['csv']}" if r["csv"] else "") + "）")
+        if args.report_cmd in ("year", "all"):
+            r = R.write_year_report(store, out, days=getattr(args, "days", None) or None, with_csv=with_csv)
+            print(f"年度總結: {r['md']}（{r['start']}~{r['end']}，{r['activities']} 筆活動，{r['chars']:,} 字" + (f"，CSV {r['csv']}" if r["csv"] else "") + "）")
+        if args.report_cmd == "backfill":
+            done = R.backfill(store, days=args.days, out_dir=out, limit=args.limit)
+            for x in done:
+                print(f"補寫: {x['md']}")
+            print(f"共 {len(done)} 份")
+        if args.report_cmd == "sessions":
+            print("（舊名稱）請用 report backfill")
 
 
 def cmd_context(args: argparse.Namespace) -> None:
@@ -293,6 +326,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--no-details", action="store_true", help="不抓逐秒資料（較快，但沒有 HR drift）")
     s.add_argument("--no-external", action="store_true", help="不抓 Open-Meteo AQI")
     s.add_argument("--list-only", action="store_true", help="活動只存清單欄位，不抓細節（回補一年歷史用）")
+    s.add_argument("--no-report", action="store_true", help="同步後不產生訓練報告（預設依 REPORT_AUTO）")
     s.set_defaults(fn=cmd_sync)
 
     sp.add_parser("reprocess", help="用本地原始 JSON 重新整理（不打 API）").set_defaults(fn=cmd_reprocess)
@@ -323,6 +357,20 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--out", help="輸出檔案路徑")
     b.add_argument("--save", action="store_true", help="存到 briefs/<id>.md")
     b.set_defaults(fn=cmd_brief)
+
+    rp = sp.add_parser("report", help="給 ChatGPT 讀的訓練報告（Markdown + CSV），寫到 REPORT_DIR（可指向 Dropbox）")
+    rsp = rp.add_subparsers(dest="report_cmd", required=True)
+    rs = rsp.add_parser("session", help="單次訓練完整報告（預設最近一次）")
+    rs.add_argument("activity_id", nargs="?", default="latest"); rs.add_argument("--step", type=int, help="逐秒表間距（秒），預設依時長自動")
+    ry = rsp.add_parser("year", help="過去一年訓練總結"); ry.add_argument("--days", type=int, help="涵蓋天數，預設 REPORT_SUMMARY_DAYS（365）")
+    rsp.add_parser("all", help="最近一次訓練報告 + 年度總結")
+    rb = rsp.add_parser("backfill", help="替最近 N 天內有細節、還沒有報告檔的活動補寫報告")
+    rb.add_argument("--days", type=int, default=90); rb.add_argument("--limit", type=int)
+    rsp.add_parser("dir", help="印出報告輸出目錄")
+    for sub in (rs, ry, rsp.choices["all"], rb):
+        sub.add_argument("--out", help="輸出目錄，預設 REPORT_DIR")
+        sub.add_argument("--no-csv", action="store_true", help="不附 CSV")
+    rp.set_defaults(fn=cmd_report)
 
     c = sp.add_parser("context", help="個人情境：基本資料 / 事件 / 筆記 / 關注詞彙")
     csp = c.add_subparsers(dest="ctx_cmd", required=True)

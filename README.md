@@ -79,6 +79,7 @@ garmin_coach/
   context.py    個人情境：profile / events / notes / interests
   sync.py       同步流程
   brief.py      訓練後整理包（JSON + Markdown，貼給 ChatGPT 網頁用）
+  report.py     訓練報告：單次訓練完整資料 + 一年總結（Markdown + CSV），寫到 REPORT_DIR（可指向 Dropbox），同步後自動產生
   tools.py      AI 可呼叫的資料工具（三層資料 + 寫回）與 function calling schema
   coach.py      對話迴圈：preflight 資料包 → 工具呼叫 → 結束萃取記憶
   cli.py        命令列
@@ -117,6 +118,8 @@ $P show activity 123456789
 $P log latest --rpe 7 --feeling "腿有點重" --pain "左腳踝輕微痠"
 $P brief                          # 印出 Markdown，直接貼給 ChatGPT
 $P brief --json --save            # 存到 briefs/<id>.json
+$P report all                     # 最近一次訓練的完整報告 + 一年總結（Markdown + CSV）→ REPORT_DIR，給 ChatGPT 讀
+$P report backfill --days 90      # 替最近 90 天有細節的訓練補寫報告
 
 # 個人情境（AI 對話後有用的內容也記在這裡）
 $P context set goal '"全馬 sub 3:30"'
@@ -252,6 +255,21 @@ $P web search "2026 IRONMAN 70.3 Kenting bike course" --reason "本地沒有賽�
 
 `WEB_SEARCH_ENABLED=0` 可整個關掉。相關門檻與費用假設都在 `.env.example`，說明見 HANDOFF.md §4.5。
 
+## 訓練報告（給 ChatGPT 讀）
+
+不想用 API、或想拿資料去問 ChatGPT 網頁版：`report.py` 會把資料整理成 AI 容易讀的 Markdown，寫到 `REPORT_DIR`（`.env` 設定；指向 Dropbox 同步資料夾就能在手機上直接拿到檔案）。
+
+| 檔案 | 內容 |
+|---|---|
+| `sessions/<日期_時間_項目_id>.md` | 單次訓練完整資料：運動員基準（區間、閾值、體重）、摘要、心率/功率區間時間、每圈分段（配速、GAP、心率、功率、步頻、步幅、觸地）、逐秒表（每 15–60 秒一列）、主觀回饋、訓練日完整恢復資料與前後趨勢、體能指標月趨勢、近 14 天訓練與 8 週量、教練記憶、名詞解釋 |
+| `sessions/<同名>.csv` | Garmin 回傳的全部逐秒樣本（最多 2000 點，欄位全留），給 ChatGPT 的資料分析用 |
+| `latest_session.md` / `.csv` | 最近一次訓練的複本，檔名固定方便上傳 |
+| `year_summary.md` | 過去一年總結：各項目總量、每月 / 每週量、跑步 / 騎車 / 游泳月表與個人最佳、體能指標月趨勢、恢復月平均、體重、賽事、傷病、教練記憶、全部活動清單 |
+| `year_summary_activities.csv` | 全部活動的欄位清單 |
+
+產生方式三種：`sync` 之後自動（`REPORT_AUTO=1`：有細節的新訓練各寫一份，年度總結在有新訓練或超過一天時重寫）；Telegram bot 每 `AUTO_SYNC_MINUTES`（預設 15）分鐘自動同步 Garmin，練完上傳手錶後報告會寫進資料夾並把 Markdown 傳到 Telegram（`REPORT_TELEGRAM=1`），也可以隨時 `/report`、`/report year`；終端機 `report session|year|all|backfill`。
+用法：問單次訓練丟 `latest_session.md`；問趨勢、課表、年度回顧丟 `year_summary.md`；兩個一起丟最完整。報告開頭有一段給 AI 的閱讀指引（單位、以個人區間為準）。
+
 ## Telegram 介面
 
 同一個 Coach、同一套記錄邏輯，只是輸入窗口換到手機上。
@@ -269,9 +287,11 @@ $P web search "2026 IRONMAN 70.3 Kenting bike course" --reason "本地沒有賽�
 | `/end` | 結束並整理記憶（摘要、筆記、賽事、名詞）；只回摘要，寫入與費用看 `/cost` 與 log |
 | `/status` `/activities` `/tools` | 今天身體狀況 / 最近訓練 / 這段對話呼叫過的工具 |
 | `/splits [activity_id]` | 某次訓練的每圈/每公里分段表，不經模型、免費 |
+| `/report [activity_id\|year\|all]` | 產生給 ChatGPT 讀的完整報告檔並傳到 Telegram（預設最近一次訓練），不經模型 |
 | `/cost` `/model` | 今天/本月 AI 費用（含網路搜尋）/ 分流模式 |
 | `/web [id]` | 網路搜尋紀錄；給 id 看那一筆的完整內容 |
 
+bot 每 `AUTO_SYNC_MINUTES`（預設 15，0 = 關閉）分鐘輕量同步一次 Garmin（只抓活動清單），有新訓練才補細節、重抓當天恢復資料、寫報告並把 Markdown 傳給白名單使用者。
 超過 `TELEGRAM_IDLE_MINUTES`（預設 30）沒講話會自動 `/end`，所以忘了結束也不會漏記；之後再打字就是新對話，會再同步一次 Garmin（5 分鐘內同步過會略過）。同步失敗（token 失效、MFA）不擋對話，開頭會註明改用現有資料。
 每則回覆尾端的 🔧 列出教練這一輪查了哪些資料。
 
