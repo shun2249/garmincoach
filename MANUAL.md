@@ -167,7 +167,7 @@ $P kb stats
 
 ## 4. 日常使用
 
-日常只需要 Telegram：練完直接打字，開新對話時會先自動同步 Garmin 最近 3 天（約 10–30 秒，5 分鐘內同步過會略過；失敗不擋對話，開頭會註明改用現有資料）；終端機留給回補資料、看記憶、建知識庫與除錯。
+日常只需要 Telegram：bot 每小時檢查一次有沒有新訓練，有就更新資料並把報告傳過來，每天早上 8 點再完整更新一次；練完直接打字，開新對話時也會先自動同步 Garmin 最近 3 天（約 10–30 秒，5 分鐘內同步過會略過；失敗不擋對話，開頭會註明改用現有資料）；終端機留給回補資料、看記憶、建知識庫與除錯。
 
 **Telegram 指令**
 
@@ -236,7 +236,7 @@ $P kb stats
 | `year_summary_activities.csv` | 全部活動 44 個欄位 | 60 KB |
 | `milestones.md` | 標誌性訓練紀錄，涵蓋資料庫全部活動（不限一年）：超過 `REPORT_LONG_HOURS`（2）小時的訓練表、Garmin 標記的 PR（`is_pr`）、各類別個人最佳前 5 名（跑步 ≥5/10/15/21.1/30/42.2 km 最快平均配速、最長距離 / 時間、最大爬升、最高負荷、≥20 分最高功率；騎車最長距離 / 時間、≥60 分最高 NP / 功率 / 戶外速度、爬升、負荷；游泳最長與 ≥1 km 最快；多項最長；最快單公里分段）、破紀錄時間線（每次刷新列出成績與前紀錄） | 30–60 KB |
 
-產生時機：(1) 終端機 `sync` 結束時 `report.after_sync`：有細節的新訓練各寫一份；年度總結與標誌性紀錄在有新報告、檔案不存在或超過 24 小時時重寫（`--no-report` 或 `REPORT_AUTO=0` 關閉）。(2) Telegram bot 每 `AUTO_SYNC_MINUTES` 分鐘 `auto_sync`：只抓活動清單（1 次呼叫），有新活動才補細節 + 重抓今昨每日資料 + 寫報告，並把 Markdown 傳給白名單裡的數字 id（`REPORT_TELEGRAM`）；開新對話的自動同步也會。(3) 手動 `report ...` 或 `/report`。
+產生時機：(1) 終端機 `sync` 結束時 `report.after_sync`：有細節的新訓練各寫一份；年度總結與標誌性紀錄在有新報告、檔案不存在或超過 24 小時時重寫（`--no-report` 或 `REPORT_AUTO=0` 關閉）。(2) Telegram bot 每 `AUTO_SYNC_MINUTES`（60）分鐘 `auto_sync`：只抓活動清單（1 次呼叫），有新活動才補細節 + 重抓今昨每日資料 + 寫報告，並把 Markdown 傳給白名單裡的數字 id（`REPORT_TELEGRAM`）；每天 `DAILY_SYNC_AT`（08:00）`full_sync`：每日恢復 3 天、活動、體能快照、身體資料、一年指標歷史，並強制重寫年度總結與標誌性紀錄；開新對話的自動同步也會寫報告。(3) 手動 `report ...` 或 `/report`。
 步頻注意：Garmin 逐秒資料的 `directRunCadence` 是單腳值，報告與 `get_activity_timeseries` 都改用 `directDoubleCadence`（每分鐘步數），舊裝置沒有就 ×2。
 
 ## 5. 資料同步與資料庫
@@ -542,7 +542,7 @@ Telegram `/web` 與 `/web ID` 同樣內容；`/cost` 多一行網路搜尋。要
 
 ## 10. 運維
 
-運維只有三件事：bot 要活著、Garmin token 要有效、`garmin_coach.db` 要有備份。沒有 cron；同步有兩條：每次開新對話（`CoachService.sync_if_due`，3 天、5 分鐘冷卻）與 bot 內建的定時輕量同步（`auto_sync`，每 `AUTO_SYNC_MINUTES` 分鐘抓活動清單，有新訓練才補細節並寫報告）。
+運維只有三件事：bot 要活著、Garmin token 要有效、`garmin_coach.db` 要有備份。沒有 cron；排程都在 bot 裡：每次開新對話同步 3 天（`CoachService.sync_if_due`，5 分鐘冷卻）；每 `AUTO_SYNC_MINUTES`（60）分鐘輕量檢查（`auto_sync`：抓活動清單，有新訓練才補細節、重抓今昨恢復並寫報告）；每天 `DAILY_SYNC_AT`（08:00，時區 `WEB_SEARCH_TIMEZONE`）完整更新（`full_sync`：恢復 3 天、活動、體能快照、身體資料、一年指標，重寫年度總結與標誌性紀錄）。bot 沒在跑就都不會跑，所以長期建議裝 systemd。
 
 **Telegram bot 啟停**
 
@@ -812,7 +812,8 @@ scripts/botctl.sh status                                    # bot 在跑、沒�
 | TELEGRAM_BOT_TOKEN | （必填） | |
 | TELEGRAM_ALLOWED_USERS | （必填） | 數字 id 或 @username，逗號分隔 |
 | TELEGRAM_IDLE_MINUTES | 30 | 閒置自動結束並整理記憶 |
-| AUTO_SYNC_MINUTES | 15 | bot 定時輕量同步 Garmin 的間隔（分鐘），0 = 關閉 |
+| AUTO_SYNC_MINUTES | 60 | bot 定時檢查 Garmin 新訓練的間隔（分鐘），0 = 關閉 |
+| DAILY_SYNC_AT | 08:00 | 每天完整更新的時間（HH:MM，時區 WEB_SEARCH_TIMEZONE），空白 = 關閉 |
 | REPORT_TELEGRAM | 1 | 自動同步到新訓練時把報告 Markdown 傳到 Telegram |
 | REPORT_DIR | 專案內 briefs/ | 訓練報告輸出目錄（作者指向 Dropbox 同步資料夾） |
 | REPORT_AUTO | 1 | 同步後自動寫報告 |

@@ -18,7 +18,7 @@
 | AI 教練 | 正常。分流：簡單題 `gpt-6-luna`、深入題 `gpt-6.1-sol`（`classify_depth` 用 luna 分類，`OPENAI_ROUTER` 可關），萃取 luna。簡單題約 US$0.003、深入題 US$0.02–0.07 |
 | 知識庫 | 建好。2,285 篇論文（2016–2026，含運動醫學 4 主題）、664 篇有全文、21,543 段全部向量化，`data/knowledge.db` 217 MB。全文抓取失敗 142 篇（Europe PMC 500），`kb build --retry-errors` 可再補。公開版：`kb export` 打包成 69 MB 的 `knowledge.db.xz`，預設抓 GitHub Release（tag `kb-2026-10-28`，2026-10-28 尚未建）、404 就抓備援 `KB_PACK_FALLBACK_URL`（作者 Dropbox `garmincoach-kb/` 的分享連結，已實測），別人 `kb download`；論文清單 `kb/papers.tsv` 進 git |
 | Telegram bot | 已上線（bot 帳號與白名單 user id 只在 `.env`）。由 `scripts/botctl.sh` 跑著；systemd 服務檔備好但未安裝（見 §7） |
-| 訓練報告 | 已做（2026-11-21）。`report.py`：單次訓練完整報告 + 一年總結（Markdown + CSV）寫到 `REPORT_DIR`（作者 `~/Dropbox/garmincoach-reports`）；`sync` 後與 bot 定時同步（`AUTO_SYNC_MINUTES`=15）自動產生，新報告傳到 Telegram；`/report` 隨時產生 |
+| 訓練報告 | 已做（2026-11-21）。`report.py`：單次訓練完整報告 + 一年總結（Markdown + CSV）寫到 `REPORT_DIR`（作者 `~/Dropbox/garmincoach-reports`）；`sync` 後與 bot 定時檢查（`AUTO_SYNC_MINUTES`=60）自動產生，新報告傳到 Telegram；每天 `DAILY_SYNC_AT`=08:00 完整更新並重寫總結；`/report` 隨時產生 |
 | 記憶內容 | 賽事數筆（A/B/C 優先級）、筆記若干、名詞數個、對話十餘段；內容只在本機 `data/garmin_coach.db` |
 | 網路搜尋 | 已做（2026-10-21）。`search_web` 工具：OpenAI Responses API 內建 `web_search` 的子請求（luna），閘門順序 快取 → 論文知識庫能否回答 → 每日 5 次 / 每段對話 3 次；結果（整理全文、搜尋動作、來源、引用、原始項目、用量、費用、向量）全部記在 `web_searches`。實測一次上網 US$0.04–0.05（4 次 web_search 呼叫，按 US$0.01/次估）、快取命中免費 |
 | 測試 | `tests/run.sh` 八支離線測試全部通過 |
@@ -105,7 +105,7 @@ garmin_project/
 - `milestones_report(store)`：全部活動（不限一年）。`pb_categories()` 定義類別（group / label / cond / score 越大越好 / fmt）：跑步 ≥5/10/15/21.1/30/42.2 km 最快平均配速、最長距離 / 時間、爬升、負荷、≥20 分功率；騎車最長、≥60 分 NP / 功率 / 戶外速度、爬升、負荷；游泳最長、≥1 km 配速；多項最長。`pb_top` 前 5（同成績早的優先）、`pb_timeline` 依時間掃一遍每次刷新就記一筆（prev=None 是首次）、`fastest_km_laps` 從 `splits` 找 950–1050 m 的分段。另列超過 `REPORT_LONG_HOURS` 小時的訓練與 `is_pr` 的活動。
 - 寫檔：`write_session_report` → `sessions/<YYYY-MM-DD_HHMM_sport_id>.md`（+ `.csv` 全部樣本，欄名照 `TS_COLS`），最新一筆再複製成 `latest_session.md`；`write_year_report` → `year_summary.md` + `year_summary_activities.csv`；`write_milestones_report` → `milestones.md`；第一次寫目錄會放一份 `README.md`。
 - `after_sync(store, new_ids)`：有細節（sources 含 activity）的新 id 各寫一份；list-only 略過（fill_details 補齊時再寫）；總結與標誌性紀錄在有新報告 / 不存在 / `summary_stale` 超過 24 小時時重寫。失敗只記 log 不讓同步失敗。`sync_activities` / `fill_details` 多了 `collect` 參數回報這次動到的 id。
-- 觸發：CLI `cmd_sync` 結尾（`--no-report` 關）；Telegram `CoachService.sync()`（開新對話）與 `auto_sync()`（`_auto_sync_loop` 每 `AUTO_SYNC_MINUTES` 分鐘：只 `sync_activities` 3 天，有新 id 才 `sync_daily` 今昨兩天 + 寫報告 + 更新 `last_sync`；沒新活動但總結過期也會重寫總結）。新報告排進 `svc.pending_reports`，bot 的 `_flush_reports` 傳給該對話或白名單數字 id（`REPORT_TELEGRAM`）。`/report [id|year|pb|all]` 直接產生並傳檔。
+- 觸發：CLI `cmd_sync` 結尾（`--no-report` 關）；Telegram `CoachService.sync()`（開新對話）與 `auto_sync()`（`_auto_sync_loop` 每 `AUTO_SYNC_MINUTES` 分鐘：只 `sync_activities` 3 天，有新 id 才 `sync_daily` 今昨兩天 + 寫報告 + 更新 `last_sync`；沒新活動但總結過期也會重寫總結）；`full_sync()`（`_daily_sync_loop` 每天 `DAILY_SYNC_AT`，`seconds_until` 用 `WEB_SEARCH_TIMEZONE` 算下一次：daily 3 天 + activities + physio + profile + history 365 天，`after_sync(force_summary=True)` 一定重寫總結與標誌性紀錄；約 35 次 Garmin 呼叫）。新報告排進 `svc.pending_reports`，bot 的 `_flush_reports` 傳給該對話或白名單數字 id（`REPORT_TELEGRAM`）。`/report [id|year|pb|all]` 直接產生並傳檔。
 - 坑：Garmin 逐秒 `directRunCadence` 是單腳值（約 85），`directDoubleCadence` 才是步/分（約 170）；報告與 `Tools.get_activity_timeseries` 都改用雙腳值，沒有就 ×2。`multi_sport` 顯示 km/h 不顯示配速。`eventType` 全是 uncategorized，比賽只能靠 events 表；`isPR` 存進 `is_pr`（2026-11-21 加欄位，`reprocess` 回填）。
 
 ## 5. 資料庫
@@ -161,7 +161,7 @@ garmin_project/
 | TELEGRAM_BOT_TOKEN | @BotFather 給的 |
 | TELEGRAM_ALLOWED_USERS | 逗號分隔，數字 id 或 @username |
 | TELEGRAM_IDLE_MINUTES | 預設 30 |
-| AUTO_SYNC_MINUTES / REPORT_TELEGRAM | bot 定時輕量同步間隔（分鐘，0 關；預設 15）/ 新報告傳到 Telegram（預設 1） |
+| AUTO_SYNC_MINUTES / DAILY_SYNC_AT / REPORT_TELEGRAM | bot 定時檢查新訓練的間隔（分鐘，0 關；預設 60）/ 每天完整更新時間（HH:MM，預設 08:00，空白關；時區 WEB_SEARCH_TIMEZONE）/ 新報告傳到 Telegram（預設 1） |
 | REPORT_DIR / REPORT_AUTO / REPORT_CSV / REPORT_STEP_S / REPORT_SUMMARY_DAYS / REPORT_LONG_HOURS | 報告目錄（作者 ~/Dropbox/garmincoach-reports；預設 briefs/）/ 同步後自動寫（1）/ 附 CSV（1）/ 逐秒表間距（0 = 自動）/ 總結天數（365）/ 標誌性紀錄的長時間門檻（2 小時） |
 
 秘密只放 `.env`（gitignore、chmod 600）。**不要在任何輸出、commit、文件裡印出密碼、API key、bot token。**
@@ -307,7 +307,7 @@ tests/run.sh          # 八支全部跑，約 1–2 分鐘，不打任何外部 
 | 045c85e | 開新對話自動 sync（移除 /sync）；回答不標論文出處；閒置 30 分鐘；結束訊息只留摘要 |
 | （公開版） | 公開到 GitHub：README 改成新使用者導向、MIT 授權、tests/synth.py 合成資料庫（沒有真實 DB 也能跑測試）、WEB_SEARCH_COUNTRY/TIMEZONE 可設定、文件去除個人識別資料、git 歷史從單一 commit 重新開始；知識庫發布：`kb export` / `kb download`（float16 打包 69 MB，GitHub Release）、`kb manifest` / `kb build --manifest`（`kb/papers.tsv` 論文清單）、tests/test_kb.py |
 
-| （2026-11-21） | 訓練報告 `report.py`（單次 + 年度總結 + 標誌性紀錄 milestones.md，Markdown + CSV → REPORT_DIR / Dropbox）、`report` 指令、sync 後 `after_sync`、bot 定時同步 `AUTO_SYNC_MINUTES` + 新報告推送、`/report`、`is_pr` 欄位、逐秒步頻改雙腳值、tests/test_report.py |
+| （2026-11-21） | 訓練報告 `report.py`（單次 + 年度總結 + 標誌性紀錄 milestones.md，Markdown + CSV → REPORT_DIR / Dropbox）、`report` 指令、sync 後 `after_sync`、bot 每小時檢查 `AUTO_SYNC_MINUTES` + 每天 `DAILY_SYNC_AT` 完整更新 + 新報告推送、`/report`、`is_pr` 欄位、逐秒步頻改雙腳值、tests/test_report.py |
 
 ## 11a. 進行中的觀察（2026-10-20 起一週）
 
@@ -323,7 +323,7 @@ tests/run.sh          # 八支全部跑，約 1–2 分鐘，不打任何外部 
 1. 從對話產生課表並上傳 Garmin（`upload_workout`）。
 2. Open-Meteo 歷史天氣回填；地形分類。
 3. 每週自動摘要（週負荷、恢復趨勢、指標變化）推到 Telegram。
-4. Telegram：定時同步已做（2026-11-21，`AUTO_SYNC_MINUTES`，有新訓練才補細節並推報告）；早上推今天狀態還沒；自動同步天數固定 3。
+4. Telegram：定時檢查（每小時，有新訓練才更新並推報告）與每天 08:00 完整更新已做（2026-11-21）；早上推「今天狀態」訊息還沒；自動同步天數固定 3。
 5. 知識庫：引用品質（優先 meta/RCT）、補 taper/peaking 專題、定期增量 build。
 6. 筆記過期與整併（避免 athlete_context 越來越長）。
 7. 用 Garmin 心率漂移估 LT1 / Zone 2 上限。

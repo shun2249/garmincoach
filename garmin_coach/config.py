@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -77,8 +78,11 @@ REPORT_CSV = os.getenv("REPORT_CSV", "1") == "1"                        # 單次
 REPORT_STEP_S = int(os.getenv("REPORT_STEP_S", "0"))                    # 報告內逐秒表的間距（秒）；0 = 依時長自動（≤30 分 15 秒、≤90 分 30 秒、其餘 60 秒）
 REPORT_SUMMARY_DAYS = int(os.getenv("REPORT_SUMMARY_DAYS", "365"))      # 年度總結涵蓋天數
 REPORT_LONG_HOURS = float(os.getenv("REPORT_LONG_HOURS", "2"))        # 標誌性紀錄：超過幾小時的訓練算「長時間」
-# Telegram bot 定時同步 Garmin（分鐘；0 = 關閉）：抓最近 3 天活動清單，有新訓練就補細節、寫報告，並把 Markdown 傳給白名單裡的數字 id
-AUTO_SYNC_MINUTES = int(os.getenv("AUTO_SYNC_MINUTES", "15"))
+# Telegram bot 定時檢查 Garmin（分鐘；0 = 關閉）：抓最近 3 天活動清單（1 次呼叫），有新訓練才補細節、重抓今昨每日資料、寫報告，並把 Markdown 傳給白名單裡的數字 id
+AUTO_SYNC_MINUTES = int(os.getenv("AUTO_SYNC_MINUTES", "60"))
+# 每天固定一次的完整更新（HH:MM，依 WEB_SEARCH_TIMEZONE 的時區；空白 = 關閉）：每日恢復 3 天、活動、體能快照、身體資料、一年指標歷史，並重寫年度總結與標誌性紀錄
+_daily_at = os.getenv("DAILY_SYNC_AT", "08:00").strip()
+DAILY_SYNC_AT = (int(_daily_at.split(":")[0]), int(_daily_at.split(":")[1])) if re.fullmatch(r"\d{1,2}:\d{2}", _daily_at) and int(_daily_at.split(":")[0]) < 24 and int(_daily_at.split(":")[1]) < 60 else None
 REPORT_TELEGRAM = os.getenv("REPORT_TELEGRAM", "1") == "1"              # 自動同步到新訓練時把報告檔傳到 Telegram
 
 # Garmin 對短時間大量請求很敏感，每次呼叫間隔秒數

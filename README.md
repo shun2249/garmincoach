@@ -268,7 +268,7 @@ $P web search "2026 IRONMAN 70.3 Kenting bike course" --reason "本地沒有賽�
 | `year_summary_activities.csv` | 全部活動的欄位清單 |
 | `milestones.md` | 標誌性訓練紀錄，涵蓋全部資料：超過 2 小時的訓練（`REPORT_LONG_HOURS`）、Garmin 標記的 PR、各類別個人最佳前 5 名（跑步各距離最快配速、最長、爬升、負荷、功率；騎車 NP、功率、速度、爬升；游泳；多項；最快單公里分段）、破紀錄時間線 |
 
-產生方式三種：`sync` 之後自動（`REPORT_AUTO=1`：有細節的新訓練各寫一份，年度總結在有新訓練或超過一天時重寫）；Telegram bot 每 `AUTO_SYNC_MINUTES`（預設 15）分鐘自動同步 Garmin，練完上傳手錶後報告會寫進資料夾並把 Markdown 傳到 Telegram（`REPORT_TELEGRAM=1`），也可以隨時 `/report`、`/report year`；終端機 `report session|year|milestones|all|backfill`。
+產生方式三種：`sync` 之後自動（`REPORT_AUTO=1`：有細節的新訓練各寫一份，年度總結在有新訓練或超過一天時重寫）；Telegram bot 每 `AUTO_SYNC_MINUTES`（預設 60）分鐘檢查 Garmin，練完上傳手錶後報告會寫進資料夾並把 Markdown 傳到 Telegram（`REPORT_TELEGRAM=1`），每天 `DAILY_SYNC_AT` 完整更新一次，也可以隨時 `/report`、`/report year`；終端機 `report session|year|milestones|all|backfill`。
 用法：問單次訓練丟 `latest_session.md`；問趨勢、課表、年度回顧丟 `year_summary.md`；問 PB、長距離經驗、目標設定丟 `milestones.md`。報告開頭有一段給 AI 的閱讀指引（單位、以個人區間為準）。
 
 ## Telegram 介面
@@ -292,7 +292,7 @@ $P web search "2026 IRONMAN 70.3 Kenting bike course" --reason "本地沒有賽�
 | `/cost` `/model` | 今天/本月 AI 費用（含網路搜尋）/ 分流模式 |
 | `/web [id]` | 網路搜尋紀錄；給 id 看那一筆的完整內容 |
 
-bot 每 `AUTO_SYNC_MINUTES`（預設 15，0 = 關閉）分鐘輕量同步一次 Garmin（只抓活動清單），有新訓練才補細節、重抓當天恢復資料、寫報告並把 Markdown 傳給白名單使用者。
+bot 每 `AUTO_SYNC_MINUTES`（預設 60，0 = 關閉）分鐘檢查一次 Garmin（只抓活動清單），有新訓練才補細節、重抓當天恢復資料、寫報告並把 Markdown 傳給白名單使用者；每天 `DAILY_SYNC_AT`（預設 08:00，時區 `WEB_SEARCH_TIMEZONE`）另做一次完整更新（恢復 3 天、活動、體能快照、身體資料、一年指標），並重寫年度總結與標誌性紀錄。
 超過 `TELEGRAM_IDLE_MINUTES`（預設 30）沒講話會自動 `/end`，所以忘了結束也不會漏記；之後再打字就是新對話，會再同步一次 Garmin（5 分鐘內同步過會略過）。同步失敗（token 失效、MFA）不擋對話，開頭會註明改用現有資料。
 每則回覆尾端的 🔧 列出教練這一輪查了哪些資料。
 

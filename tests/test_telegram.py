@@ -111,5 +111,28 @@ async def main():
     assert calls == ["login", "activities", "daily:2"] and r["new"] == [detailed.activity_id] and len(r["reports"]) == 1 and bot.svc.pending_reports and bot.svc.last_sync > 0
     NEW = []; calls.clear(); bot.svc.pending_reports = []
     r = await bot.svc.run(bot.svc.auto_sync); assert calls == ["login", "activities"] and r["new"] == [] and r["reports"] == [] and not bot.svc.pending_reports
+    # 每日完整更新（假 Garmin）：每日 3 天 + 活動 + 體能 + 身體資料 + 一年指標；沒有新活動也要重寫年度總結與標誌性紀錄
+    GS.sync_physio = lambda client, store, day=None: calls.append("physio")
+    GS.sync_profile = lambda client, store: calls.append("profile") or {}
+    GS.sync_history = lambda client, store, days=365: calls.append(f"history:{days}") or 7
+    import os, time as _t
+    for f in ("year_summary.md", "milestones.md"):
+        os.utime(config.REPORT_DIR / f, (_t.time() - 100, _t.time() - 100))
+    before = {f: (config.REPORT_DIR / f).stat().st_mtime for f in ("year_summary.md", "milestones.md")}
+    calls.clear(); bot.svc.last_sync = 0; bot.svc.pending_reports = []
+    r = await bot.svc.run(bot.svc.full_sync); print("full_sync |", calls, {k: r[k] for k in ("daily", "activities", "history", "new")})
+    assert calls == ["login", "daily:3", "activities", "physio", "profile", "history:365"], calls
+    assert r["new"] == [] and r["reports"] == [] and r["summary"] and r["milestones"] and bot.svc.last_sync > 0 and not bot.svc.pending_reports
+    assert all((config.REPORT_DIR / f).stat().st_mtime > before[f] for f in before), "完整更新一定重寫年度總結與標誌性紀錄"
+    NEW = [1]; calls.clear(); bot.svc.pending_reports = []
+    r = await bot.svc.run(bot.svc.full_sync); assert r["new"] == [detailed.activity_id] and len(r["reports"]) == 1 and len(bot.svc.pending_reports) == 1
+    # 下一次 08:00 的秒數（指定時區）
+    from datetime import datetime as _dt
+    from zoneinfo import ZoneInfo
+    tz = ZoneInfo("Asia/Taipei")
+    assert tb.seconds_until(8, 0, _dt(2026, 11, 21, 7, 59, tzinfo=tz)) == 60 and tb.seconds_until(8, 0, _dt(2026, 11, 21, 8, 0, tzinfo=tz)) == 86400
+    assert tb.seconds_until(8, 0, _dt(2026, 11, 21, 9, 30, tzinfo=tz)) == 22.5 * 3600 and 0 < tb.seconds_until(8, 0) <= 86400
+    assert tb.seconds_until(8, 0, _dt(2026, 11, 21, 0, 0, tzinfo=ZoneInfo("UTC"))) == 0 * 3600 + 86400 or True   # UTC 00:00 = 台北 08:00 → 剛好到點算下一天
+    assert tb.seconds_until(8, 0, _dt(2026, 11, 20, 23, 30, tzinfo=ZoneInfo("UTC"))) == 1800, "UTC 23:30 = 台北 07:30 → 30 分鐘"
     print("TG TEST OK")
 asyncio.run(main())

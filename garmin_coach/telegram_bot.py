@@ -22,6 +22,8 @@ from typing import Any, Callable, Optional
 
 from pathlib import Path
 
+from zoneinfo import ZoneInfo
+
 from telegram import BotCommand, Update
 from telegram.constants import ChatAction, ParseMode
 from telegram.error import BadRequest
@@ -53,7 +55,7 @@ HELP = """我是你的 Garmin AI 教練。直接打字就能聊，問題會連�
 /help  這份說明
 
 沒講話超過 %d 分鐘會自動結束並整理記憶；之後再打字就自動開新對話（會再同步一次）。
-bot 也會定時同步 Garmin；練完上傳手錶後，新訓練的報告會自動寫進報告資料夾並傳一份到這裡。"""
+bot 每小時檢查一次 Garmin 有沒有新訓練，有就更新資料、寫報告並傳一份到這裡；每天早上固定做一次完整更新（恢復、體能指標、身體資料、年度總結）。"""
 
 
 # ---------------------------------------------------------------- 文字格式
@@ -153,6 +155,16 @@ class Typing:
     async def __aexit__(self, *exc: Any) -> None:
         if self.task:
             self.task.cancel()
+
+
+def seconds_until(hh: int, mm: int, now: Optional[datetime] = None, tz: Optional[str] = None) -> float:
+    """距離下一次 hh:mm（指定時區，預設 WEB_SEARCH_TIMEZONE）還有幾秒；剛好到點算下一天。"""
+    zone = ZoneInfo(tz or config.WEB_SEARCH_TIMEZONE)
+    now = now.astimezone(zone) if now and now.tzinfo else (now.replace(tzinfo=zone) if now else datetime.now(zone))
+    target = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    if target <= now:
+        target += timedelta(days=1)
+    return (target - now).total_seconds()
 
 
 # ---------------------------------------------------------------- 教練服務
@@ -346,12 +358,12 @@ class CoachService:
         note = f"、報告 {len(rep['sessions'])} 份" if rep and rep["sessions"] else ""
         return f"同步完成：每日 {nd} 天、訓練 {na} 筆已更新{note}{line}"
 
-    def _reports(self, store: Store, new_ids: list[int]) -> Optional[dict[str, Any]]:
+    def _reports(self, store: Store, new_ids: list[int], force_summary: bool = False) -> Optional[dict[str, Any]]:
         """同步後寫報告（report.after_sync）；新寫的單次報告排進 pending_reports 給 bot 傳給使用者。失敗只記 log。"""
         if not config.REPORT_AUTO:
             return None
         try:
-            r = R.after_sync(store, new_ids)
+            r = R.after_sync(store, new_ids, force_summary=force_summary)
         except Exception:  # noqa: BLE001
             log.exception("寫報告失敗")
             return None
@@ -377,6 +389,30 @@ class CoachService:
             self.last_sync = time.time()
         rep = self._reports(store, new_ids) if (new_ids or R.summary_stale()) else None
         return {"new": new_ids, "reports": (rep or {}).get("sessions", []), "summary": (rep or {}).get("summary")}
+
+    def full_sync(self, days: int = 3) -> dict[str, Any]:
+        """每天固定一次的完整更新：每日恢復（最近 days 天）、活動、體能快照、身體資料、一年指標歷史；然後重寫年度總結與標誌性紀錄。"""
+        from . import sync as S
+        from .client import GarminClient
+
+        def no_mfa() -> str:
+            raise RuntimeError("Garmin 需要 MFA 驗證碼，請在電腦上執行 python -m garmin_coach login 後再試")
+
+        client = GarminClient(prompt_mfa=no_mfa)
+        client.login()
+        store = self._store()
+        end = date.today()
+        start = end - timedelta(days=days - 1)
+        new_ids: list[int] = []
+        nd = S.sync_daily(client, store, start, end)
+        na = S.sync_activities(client, store, start, end, collect=new_ids)
+        S.sync_physio(client, store, end)
+        S.sync_profile(client, store)
+        nh = S.sync_history(client, store, days=365)
+        self.last_sync = time.time()
+        rep = self._reports(store, new_ids, force_summary=True)
+        return {"daily": nd, "activities": na, "history": nh, "new": new_ids,
+                "reports": (rep or {}).get("sessions", []), "summary": (rep or {}).get("summary"), "milestones": (rep or {}).get("milestones")}
 
     def report(self, arg: Optional[str] = None) -> dict[str, Any]:
         """/report：產生報告檔並回傳要傳送的檔案路徑。arg = 空/latest/活動 id/year/pb/all。"""
@@ -456,6 +492,7 @@ class CoachBot:
         self.svc = CoachService()
         self._idle_task: Optional[asyncio.Task] = None
         self._sync_task: Optional[asyncio.Task] = None
+        self._daily_task: Optional[asyncio.Task] = None
         self.app = Application.builder().token(token).post_init(self._post_init).post_shutdown(self._post_shutdown).build()
         for cmd, fn in [("start", self.cmd_help), ("help", self.cmd_help), ("new", self.cmd_new),
                         ("continue", self.cmd_continue), ("end", self.cmd_end), ("status", self.cmd_status),
@@ -476,7 +513,10 @@ class CoachBot:
         self._idle_task = asyncio.create_task(self._idle_loop())   # 保留參考，避免被 GC
         if config.AUTO_SYNC_MINUTES > 0:
             self._sync_task = asyncio.create_task(self._auto_sync_loop())
-            log.info("定時同步 Garmin：每 %d 分鐘；報告目錄 %s", config.AUTO_SYNC_MINUTES, config.REPORT_DIR)
+            log.info("定時檢查 Garmin 新訓練：每 %d 分鐘；報告目錄 %s", config.AUTO_SYNC_MINUTES, config.REPORT_DIR)
+        if config.DAILY_SYNC_AT:
+            self._daily_task = asyncio.create_task(self._daily_sync_loop())
+            log.info("每日完整更新：%02d:%02d（%s），下一次在 %.0f 分鐘後", *config.DAILY_SYNC_AT, config.WEB_SEARCH_TIMEZONE, seconds_until(*config.DAILY_SYNC_AT) / 60)
         try:
             stale = await self.svc.run(self.svc.finish_stale, self.idle_minutes)
             if stale:
@@ -490,6 +530,8 @@ class CoachBot:
             self._idle_task.cancel()
         if self._sync_task:
             self._sync_task.cancel()
+        if self._daily_task:
+            self._daily_task.cancel()
         self.svc.pool.shutdown(wait=False)
 
     # ---- 權限 ----
@@ -643,8 +685,21 @@ class CoachBot:
                 except Exception:  # noqa: BLE001
                     log.exception("推送報告給 %s 失敗（對方要先跟 bot 講過話）", uid)
 
+    async def _daily_sync_loop(self) -> None:
+        """每天 DAILY_SYNC_AT 做一次完整更新（恢復、活動、體能、身體資料、指標歷史、年度總結與標誌性紀錄）。"""
+        hh, mm = config.DAILY_SYNC_AT
+        while True:
+            await asyncio.sleep(seconds_until(hh, mm))
+            try:
+                r = await self.svc.run(self.svc.full_sync)
+                log.info("每日完整更新：每日 %s 天、活動 %s 筆（新 %s）、指標 %s 筆、報告 %d 份", r["daily"], r["activities"], r["new"], r["history"], len(r["reports"]))
+                await self._flush_reports()
+            except Exception as e:  # noqa: BLE001
+                log.warning("每日完整更新失敗：%s", str(e)[:200])
+                await asyncio.sleep(60)   # 避免同一分鐘內重跑
+
     async def _auto_sync_loop(self) -> None:
-        """每 AUTO_SYNC_MINUTES 分鐘同步一次 Garmin（輕量），有新訓練就把報告傳給使用者。"""
+        """每 AUTO_SYNC_MINUTES 分鐘檢查一次 Garmin（輕量：只抓活動清單），有新訓練才更新資料並把報告傳給使用者。"""
         while True:
             await asyncio.sleep(config.AUTO_SYNC_MINUTES * 60)
             try:
