@@ -84,6 +84,9 @@ async def main():
     u = FakeUpdate(42); await bot.cmd_report(u, Ctx()); print("report |", u.effective_chat.sent[-1][1].split("\n")[0], [f[0] for f in u.effective_chat.files])
     assert u.effective_chat.files and u.effective_chat.files[0][0].endswith(".md") and u.effective_chat.files[0][2] > 1000 and "訓練報告" in u.effective_chat.sent[-1][1]
     u = FakeUpdate(42); await bot.cmd_report(u, Ctx(["year"])); assert u.effective_chat.files[0][0] == "year_summary.md" and "年度總結" in u.effective_chat.sent[-1][1]
+    u = FakeUpdate(42); await bot.cmd_report(u, Ctx(["pb"])); assert u.effective_chat.files[0][0] == "milestones.md" and "標誌性紀錄" in u.effective_chat.sent[-1][1]
+    u = FakeUpdate(42); await bot.cmd_report(u, Ctx(["all"])); names = [f[0] for f in u.effective_chat.files]
+    assert "year_summary.md" in names and "milestones.md" in names and any(n.endswith(".md") and n[0].isdigit() for n in names), names
     u = FakeUpdate(42); await bot.cmd_report(u, Ctx(["abc"])); assert not u.effective_chat.files and "用法" in u.effective_chat.sent[-1][1]
     # 同步後推送：pending_reports → 傳到對話；REPORT_TELEGRAM=0 → 丟掉不傳
     bot.svc.pending_reports = [{"name": "測試跑", "md": str(config.REPORT_DIR / "year_summary.md"), "chars": 123}]

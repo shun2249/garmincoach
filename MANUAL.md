@@ -180,7 +180,7 @@ $P kb stats
 | `/status` | 今天身體狀況（RHR、HRV、睡眠、準備度與 30 天基準） | 否 |
 | `/activities` | 最近的訓練清單 | 否 |
 | `/splits [activity_id]` | 某次訓練的每圈 / 每公里分段表 | 否 |
-| `/report [activity_id\|year\|all]` | 產生給 ChatGPT 讀的完整報告檔（Markdown + CSV）並傳到 Telegram；預設最近一次訓練 | 否 |
+| `/report [activity_id\|year\|pb\|all]` | 產生給 ChatGPT 讀的報告檔（Markdown + CSV）並傳到 Telegram：最近一次訓練（預設）/ 一年總結 / 標誌性紀錄 | 否 |
 | `/tools` | 這段對話呼叫過哪些工具 | 否 |
 | `/cost` | 今天與本月 AI 費用，含網路搜尋 | 否 |
 | `/web [id]` | 網路搜尋紀錄；給 id 看那一筆完整內容 | 否 |
@@ -213,7 +213,7 @@ $P kb stats
 | `activities --limit N --sport X` / `show day\|activity\|physio KEY` | 看結構化資料 |
 | `log latest --rpe 7 --feeling ... --pain ... --sick --notes ...` | 記主觀回饋 |
 | `brief [id] --json --save` | 不用 API 的整理包，貼給 ChatGPT 網頁 |
-| `report session [id] --step N` / `report year --days N` / `report all` / `report backfill --days N --limit N` / `report dir`（`--out DIR --no-csv`） | 訓練報告寫到 `REPORT_DIR`：單次完整資料 / 一年總結 / 兩者 / 補寫舊訓練 / 印出目錄 |
+| `report session [id] --step N` / `report year --days N` / `report milestones --hours H` / `report all` / `report backfill --days N --limit N` / `report dir`（`--out DIR --no-csv`） | 訓練報告寫到 `REPORT_DIR`：單次完整資料 / 一年總結 / 標誌性紀錄 / 三者 / 補寫舊訓練 / 印出目錄 |
 | `context show` / `context set\|unset KEY` / `context event add\|list\|done\|update` / `context note add\|list\|rm` / `context interest add\|list` | 記憶維護 |
 | `chat [activity_id] --model --deep-model --router --continue [ID] --no-weather` | 終端機對話，`/end` 結束 |
 | `scripts/ask.py "問題" [--copy] [--continue N] [--activity ID] [--mode] [--no-finish]` | 不進互動模式問一句；`--copy` 用資料庫複本 |
@@ -234,8 +234,9 @@ $P kb stats
 | `latest_session.md` / `.csv` | 最近一次的複本，檔名固定 | |
 | `year_summary.md` | 總覽（依項目）、每月 / 每週量（跑 km、騎 h、游 km、重訓）、跑步月表（平均配速、心率、有氧效率、Pa:Hr、最長）與個人最佳、騎車 / 游泳月表、重訓與其他、13 項指標月趨勢與首尾變化、恢復月平均、體重、賽事（含當天活動）、傷病與限制、教練記憶、全部活動清單 | 50–80 KB |
 | `year_summary_activities.csv` | 全部活動 44 個欄位 | 60 KB |
+| `milestones.md` | 標誌性訓練紀錄，涵蓋資料庫全部活動（不限一年）：超過 `REPORT_LONG_HOURS`（2）小時的訓練表、Garmin 標記的 PR（`is_pr`）、各類別個人最佳前 5 名（跑步 ≥5/10/15/21.1/30/42.2 km 最快平均配速、最長距離 / 時間、最大爬升、最高負荷、≥20 分最高功率；騎車最長距離 / 時間、≥60 分最高 NP / 功率 / 戶外速度、爬升、負荷；游泳最長與 ≥1 km 最快；多項最長；最快單公里分段）、破紀錄時間線（每次刷新列出成績與前紀錄） | 30–60 KB |
 
-產生時機：(1) 終端機 `sync` 結束時 `report.after_sync`：有細節的新訓練各寫一份；年度總結在有新報告、檔案不存在或超過 24 小時時重寫（`--no-report` 或 `REPORT_AUTO=0` 關閉）。(2) Telegram bot 每 `AUTO_SYNC_MINUTES` 分鐘 `auto_sync`：只抓活動清單（1 次呼叫），有新活動才補細節 + 重抓今昨每日資料 + 寫報告，並把 Markdown 傳給白名單裡的數字 id（`REPORT_TELEGRAM`）；開新對話的自動同步也會。(3) 手動 `report ...` 或 `/report`。
+產生時機：(1) 終端機 `sync` 結束時 `report.after_sync`：有細節的新訓練各寫一份；年度總結與標誌性紀錄在有新報告、檔案不存在或超過 24 小時時重寫（`--no-report` 或 `REPORT_AUTO=0` 關閉）。(2) Telegram bot 每 `AUTO_SYNC_MINUTES` 分鐘 `auto_sync`：只抓活動清單（1 次呼叫），有新活動才補細節 + 重抓今昨每日資料 + 寫報告，並把 Markdown 傳給白名單裡的數字 id（`REPORT_TELEGRAM`）；開新對話的自動同步也會。(3) 手動 `report ...` 或 `/report`。
 步頻注意：Garmin 逐秒資料的 `directRunCadence` 是單腳值，報告與 `get_activity_timeseries` 都改用 `directDoubleCadence`（每分鐘步數），舊裝置沒有就 ×2。
 
 ## 5. 資料同步與資料庫
@@ -818,6 +819,7 @@ scripts/botctl.sh status                                    # bot 在跑、沒�
 | REPORT_CSV | 1 | 單次報告附完整逐秒 CSV、年度總結附活動清單 CSV |
 | REPORT_STEP_S | 0 | 報告內逐秒表間距（秒）；0 = 依時長自動 15 / 30 / 60 |
 | REPORT_SUMMARY_DAYS | 365 | 年度總結涵蓋天數 |
+| REPORT_LONG_HOURS | 2 | 標誌性紀錄中「長時間訓練」的門檻（小時） |
 
 ## 附錄 B　文件地圖
 

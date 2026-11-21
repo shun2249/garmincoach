@@ -6,8 +6,11 @@
 * year_report     – 過去一年總結：各項目總量、每月 / 每週量、跑步 / 騎車 / 游泳各自的月表與最佳、體能指標月趨勢、
                     恢復指標月平均、體重、賽事、傷病、個人情境、全部活動清單（另附 CSV）。
 
-after_sync(store, new_ids)：同步後呼叫；有細節的新訓練寫單次報告，年度總結在有新訓練或超過一天沒更新時重寫。
-檔案：<REPORT_DIR>/sessions/<日期_時間_項目_id>.md（+ .csv）、latest_session.md（最新一次的複本）、year_summary.md（+ _activities.csv）。
+* milestones_report – 標誌性訓練紀錄（全部資料，不限一年）：超過 REPORT_LONG_HOURS 小時的訓練、Garmin 標記的 PR、
+                    各類別個人最佳前 5 名（跑步各距離最快配速 / 最長 / 爬升 / 負荷 / 功率，騎車 NP / 功率 / 速度 / 爬升，游泳，多項，最快單公里分段）、破紀錄時間線。
+
+after_sync(store, new_ids)：同步後呼叫；有細節的新訓練寫單次報告，年度總結與標誌性紀錄在有新訓練或超過一天沒更新時重寫。
+檔案：<REPORT_DIR>/sessions/<日期_時間_項目_id>.md（+ .csv）、latest_session.md（最新一次的複本）、year_summary.md（+ _activities.csv）、milestones.md。
 """
 from __future__ import annotations
 
@@ -17,14 +20,14 @@ import logging
 import shutil
 import statistics
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
 from . import config
 from .context import Context
-from .models import DailyRecovery, TrainingSession, fmt_duration, fmt_pace, mps_to_pace
+from .models import DailyRecovery, Split, TrainingSession, fmt_duration, fmt_pace, mps_to_pace
 from .store import Store
 
 log = logging.getLogger(__name__)
@@ -187,6 +190,8 @@ def _reading_guide(kind: str, generated: datetime) -> list[str]:
     ]
     if kind == "session":
         common.append("> 內容順序：基準 → 這次訓練摘要與區間 → 分段 → 逐秒表 → 主觀回饋 → 當天與前後的恢復 → 體能指標 → 近期訓練 → 個人情境。名詞解釋在最後。")
+    elif kind == "milestones":
+        common.append("> 內容順序：基準 → 超過 N 小時的訓練 → Garmin 標記的個人紀錄 → 各類別個人最佳前 5 名（含最快單公里分段）→ 破紀錄時間線。涵蓋資料庫裡全部活動，不限一年。")
     else:
         common.append("> 內容順序：基準 → 總覽 → 每月 / 每週量 → 各項目 → 體能指標趨勢 → 恢復月平均 → 體重 → 賽事 → 傷病 → 個人情境 → 全部活動清單。名詞解釋在最後。")
     return common
@@ -878,6 +883,154 @@ def year_report(store: Store, end: Optional[date] = None, days: Optional[int] = 
     return "\n".join(L) + "\n", {"activities": acts, "start": start, "end": end}
 
 
+# ---------------------------------------------------------------- 標誌性訓練紀錄
+PB_TOP_N = 5
+ACT_COLS = ["日期", "項目", "名稱", "km", "時間", "配速/速度", "平均HR", "最大HR", "功率W", "NP", "負荷", "有氧TE", "爬升m", "溫度", "Pa:Hr%", "細節", "id"]
+
+
+def _dist(a: TrainingSession) -> float:
+    return a.distance_m or 0.0
+
+
+def _dur(a: TrainingSession) -> float:
+    return a.duration_s or 0.0
+
+
+def _indoor(a: TrainingSession) -> bool:
+    return bool(a.sport) and any(k in a.sport for k in ("indoor", "virtual", "treadmill"))
+
+
+def _act_cells(a: TrainingSession) -> list[Any]:
+    return [a.start_time.strftime("%Y-%m-%d") if a.start_time else "", sport_label(a.sport), (a.name or "").replace("|", "/"),
+            _n(_dist(a) / 1000 if a.distance_m else None, 2), fmt_duration(a.duration_s), speed_text(a.sport, a.avg_speed_mps, a.avg_pace_s_per_km),
+            _n(a.avg_hr), _n(a.max_hr), _n(a.avg_power, 0), _n(a.normalized_power, 0), _n(a.training_load, 0), _n(a.aerobic_te), _n(a.elevation_gain_m, 0),
+            _n(a.temp_c, 0), _n(a.pa_hr_decoupling_pct), "full" if "activity" in a.sources else "list", a.activity_id]
+
+
+def pb_categories() -> list[dict[str, Any]]:
+    """個人最佳的類別：group / label / cond（哪些活動算）/ score（越大越好）/ fmt（成績文字）。"""
+    cats: list[dict[str, Any]] = []
+
+    def add(group: str, label: str, cond: Any, score: Any, fmt: Any) -> None:
+        cats.append({"group": group, "label": label, "cond": cond, "score": score, "fmt": fmt})
+
+    for km in (5, 10, 15, 21.1, 30, 42.2):
+        add("跑步", f"≥{km:g} km 最快平均配速",
+            lambda a, km=km: is_run(a.sport) and _dist(a) >= km * 1000 - 50 and bool(a.avg_pace_s_per_km),
+            lambda a: -a.avg_pace_s_per_km, lambda a: fmt_pace(a.avg_pace_s_per_km))
+    add("跑步", "最長距離", lambda a: is_run(a.sport) and _dist(a) > 0, _dist, lambda a: f"{_dist(a) / 1000:.2f} km")
+    add("跑步", "最長時間", lambda a: is_run(a.sport) and _dur(a) > 0, _dur, lambda a: fmt_duration(a.duration_s))
+    add("跑步", "最大爬升", lambda a: is_run(a.sport) and (a.elevation_gain_m or 0) > 0, lambda a: a.elevation_gain_m, lambda a: f"{a.elevation_gain_m:.0f} m")
+    add("跑步", "最高訓練負荷", lambda a: is_run(a.sport) and (a.training_load or 0) > 0, lambda a: a.training_load, lambda a: f"{a.training_load:.0f}")
+    add("跑步", "≥20 分最高平均功率", lambda a: is_run(a.sport) and _dur(a) >= 1200 and (a.avg_power or 0) > 0, lambda a: a.avg_power, lambda a: f"{a.avg_power:.0f} W")
+    add("騎車", "最長距離", lambda a: is_ride(a.sport) and _dist(a) > 0, _dist, lambda a: f"{_dist(a) / 1000:.1f} km")
+    add("騎車", "最長時間", lambda a: is_ride(a.sport) and _dur(a) > 0, _dur, lambda a: fmt_duration(a.duration_s))
+    add("騎車", "≥60 分最高標準化功率", lambda a: is_ride(a.sport) and _dur(a) >= 3600 and (a.normalized_power or 0) > 0, lambda a: a.normalized_power, lambda a: f"{a.normalized_power:.0f} W")
+    add("騎車", "≥60 分最高平均功率", lambda a: is_ride(a.sport) and _dur(a) >= 3600 and (a.avg_power or 0) > 0, lambda a: a.avg_power, lambda a: f"{a.avg_power:.0f} W")
+    add("騎車", "≥60 分最高平均速度（戶外）", lambda a: is_ride(a.sport) and not _indoor(a) and _dur(a) >= 3600 and (a.avg_speed_mps or 0) > 0,
+        lambda a: a.avg_speed_mps, lambda a: f"{a.avg_speed_mps * 3.6:.1f} km/h")
+    add("騎車", "最大爬升", lambda a: is_ride(a.sport) and (a.elevation_gain_m or 0) > 0, lambda a: a.elevation_gain_m, lambda a: f"{a.elevation_gain_m:.0f} m")
+    add("騎車", "最高訓練負荷", lambda a: is_ride(a.sport) and (a.training_load or 0) > 0, lambda a: a.training_load, lambda a: f"{a.training_load:.0f}")
+    add("游泳", "最長距離", lambda a: is_swim(a.sport) and _dist(a) > 0, _dist, lambda a: f"{_dist(a) / 1000:.2f} km")
+    add("游泳", "≥1 km 最快配速", lambda a: is_swim(a.sport) and _dist(a) >= 950 and bool(a.avg_pace_s_per_km), lambda a: -a.avg_pace_s_per_km, lambda a: fmt_pace100(a.avg_pace_s_per_km))
+    add("多項", "最長時間", lambda a: a.sport == "multi_sport" and _dur(a) > 0, _dur, lambda a: fmt_duration(a.duration_s))
+    return cats
+
+
+def pb_top(acts: list[TrainingSession], cat: dict[str, Any], n: int = PB_TOP_N) -> list[TrainingSession]:
+    """某類別的前 n 名；同成績以較早達成的排前面。"""
+    xs = [a for a in acts if cat["cond"](a)]
+    xs.sort(key=lambda a: (-cat["score"](a), a.start_time or datetime.min))
+    return xs[:n]
+
+
+def pb_timeline(acts: list[TrainingSession], cats: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """依時間順序列出每次刷新紀錄的活動：[{date, cat, act, prev}]；prev=None 表示該類別第一筆。"""
+    events: list[dict[str, Any]] = []
+    ordered = sorted([a for a in acts if a.start_time], key=lambda a: a.start_time)
+    for cat in cats:
+        best: Optional[TrainingSession] = None
+        for a in ordered:
+            if not cat["cond"](a):
+                continue
+            if best is None or cat["score"](a) > cat["score"](best):
+                events.append({"date": a.start_time.date(), "cat": cat, "act": a, "prev": best})
+                best = a
+    events.sort(key=lambda e: (e["date"], e["cat"]["group"], e["cat"]["label"]))
+    return events
+
+
+def fastest_km_laps(acts: list[TrainingSession], n: int = PB_TOP_N) -> list[tuple[float, TrainingSession, Split]]:
+    """有分段資料的跑步裡，距離 950–1050 m 的分段依配速排序（秒/公里）。"""
+    rows: list[tuple[float, TrainingSession, Split]] = []
+    for a in acts:
+        if not is_run(a.sport):
+            continue
+        for sp in a.splits:
+            if sp.distance_m and sp.duration_s and 950 <= sp.distance_m <= 1050 and sp.duration_s > 120:
+                rows.append((sp.duration_s / sp.distance_m * 1000, a, sp))
+    rows.sort(key=lambda r: (r[0], r[1].start_time or datetime.min))
+    return rows[:n]
+
+
+def milestones_report(store: Store, now: Optional[datetime] = None, long_hours: Optional[float] = None) -> tuple[str, dict[str, Any]]:
+    now = now or datetime.now()
+    hours = config.REPORT_LONG_HOURS if long_hours is None else long_hours
+    acts = store.activities_between(date(1970, 1, 1), now.date())
+    cats = pb_categories()
+    first = acts[0].start_time.date().isoformat() if acts and acts[0].start_time else "?"
+    L: list[str] = [f"# 標誌性訓練紀錄（全部資料 {first} ~ {now.date()}，{len(acts)} 筆活動）", ""]
+    L += _reading_guide("milestones", now)
+    L += [""] + athlete_baseline(store)
+
+    long_ = [a for a in acts if _dur(a) > hours * 3600]
+    L += ["", f"## 超過 {hours:g} 小時的訓練（{len(long_)} 筆）", ""]
+    if long_:
+        cnt = Counter(sport_label(a.sport) for a in long_)
+        L += ["依項目：" + "、".join(f"{k} {v} 次" for k, v in cnt.most_common()), ""]
+        L += _table(ACT_COLS, [_act_cells(a) for a in long_])
+    else:
+        L.append("（沒有）")
+
+    prs = [a for a in acts if a.is_pr]
+    L += ["", f"## Garmin 標記的個人紀錄（{len(prs)} 筆）", "",
+          "Garmin 在活動上傳時依自己的規則（最快 1 km / 5 km / 10 km、最長距離等）標記的 PR；這裡列出被標記的活動，Garmin 沒說是哪一項。", ""]
+    L += _table(ACT_COLS, [_act_cells(a) for a in prs]) if prs else ["（沒有）"]
+
+    L += ["", f"## 個人最佳（各類別前 {PB_TOP_N} 名）", "", "同成績以較早達成的排前面。跑步配速類別以整筆活動的平均配速計，門檻為活動距離。", ""]
+    for group in ("跑步", "騎車", "游泳", "多項"):
+        blocks: list[str] = []
+        for cat in [c for c in cats if c["group"] == group]:
+            top = pb_top(acts, cat)
+            if not top:
+                continue
+            blocks += [f"#### {cat['label']}", ""] + _table(["名次", "成績"] + ACT_COLS, [[i + 1, cat["fmt"](a)] + _act_cells(a) for i, a in enumerate(top)]) + [""]
+        if blocks:
+            L += [f"### {group}", ""] + blocks
+    laps = fastest_km_laps(acts)
+    if laps:
+        L += ["#### 最快單公里分段（有分段資料的跑步，分段距離 950–1050 m）", ""]
+        L += _table(["名次", "配速", "日期", "名稱", "分段#", "分段m", "分段時間", "分段HR", "分段功率W", "活動 id"],
+                    [[i + 1, fmt_pace(pace), a.start_time.strftime("%Y-%m-%d") if a.start_time else "", a.name or "", sp.index, _n(sp.distance_m, 0),
+                      fmt_duration(sp.duration_s), _n(sp.avg_hr), _n(sp.avg_power, 0), a.activity_id] for i, (pace, a, sp) in enumerate(laps)])
+
+    events = pb_timeline(acts, cats)
+    breaks = [e for e in events if e["prev"] is not None]
+    firsts = [e for e in events if e["prev"] is None]
+    L += ["", f"## 破紀錄時間線（刷新 {len(breaks)} 次，舊到新）", ""]
+    for e in breaks:
+        a, cat, prev = e["act"], e["cat"], e["prev"]
+        L.append(f"- {e['date']} {cat['group']}・{cat['label']}：**{cat['fmt'](a)}**（前紀錄 {cat['fmt'](prev)}，{prev.start_time:%Y-%m-%d}）"
+                 f"｜{a.name or sport_label(a.sport)}，{_n(_dist(a) / 1000 if a.distance_m else None, 2)} km {fmt_duration(a.duration_s)}，HR {_n(a.avg_hr) or '-'}，id {a.activity_id}")
+    if not breaks:
+        L.append("（沒有）")
+    if firsts:
+        L += ["", "各類別的第一筆資料（基準，不算刷新）：", ""]
+        L += [f"- {e['date']} {e['cat']['group']}・{e['cat']['label']}：{e['cat']['fmt'](e['act'])}（{e['act'].name or sport_label(e['act'].sport)}，id {e['act'].activity_id}）" for e in firsts]
+    L += [""] + _glossary()
+    return "\n".join(L) + "\n", {"activities": acts, "long": long_, "prs": prs, "events": events, "hours": hours}
+
+
 # ---------------------------------------------------------------- 寫檔
 ACTIVITY_CSV_FIELDS = ["activity_id", "start_time", "sport", "name", "distance_m", "duration_s", "moving_s", "avg_speed_mps", "avg_pace_s_per_km", "avg_gap_pace_s_per_km",
                        "avg_hr", "max_hr", "hr_drift_pct", "pa_hr_decoupling_pct", "pw_hr_decoupling_pct", "avg_power", "max_power", "normalized_power", "tss", "intensity_factor",
@@ -892,8 +1045,9 @@ README_TEXT = """# Garmin 訓練報告
 - `latest_session.md`：最近一次訓練的完整報告（同名 .csv 是 Garmin 回傳的全部逐秒樣本）。
 - `sessions/日期_時間_項目_id.md`：每一次訓練各一份，同步到新訓練時自動新增。
 - `year_summary.md`：過去一年的訓練總結（同名 _activities.csv 是全部活動的欄位清單），有新訓練或超過一天會自動更新。
+- `milestones.md`：標誌性訓練紀錄（全部資料）：超過 2 小時的訓練、Garmin 標記的 PR、各類別個人最佳前 5 名、破紀錄時間線。
 
-建議用法：問單次訓練丟 `latest_session.md`；問趨勢、課表、年度回顧丟 `year_summary.md`；兩個一起丟最完整。
+建議用法：問單次訓練丟 `latest_session.md`；問趨勢、課表、年度回顧丟 `year_summary.md`；問 PB、長距離經驗、比賽目標設定丟 `milestones.md`。
 """
 
 
@@ -961,15 +1115,25 @@ def write_year_report(store: Store, out_dir: Optional[Path] = None, days: Option
             "start": meta["start"].isoformat(), "end": meta["end"].isoformat()}
 
 
+def write_milestones_report(store: Store, out_dir: Optional[Path] = None, long_hours: Optional[float] = None) -> dict[str, Any]:
+    md, meta = milestones_report(store, long_hours=long_hours)
+    d = _ensure_dir(out_dir)
+    md_path = d / "milestones.md"
+    md_path.write_text(md, encoding="utf-8")
+    log.info("標誌性紀錄 %s（%d 字；長時間 %d、PR %d、刷新 %d）", md_path, len(md), len(meta["long"]), len(meta["prs"]), sum(1 for e in meta["events"] if e["prev"]))
+    return {"md": str(md_path), "chars": len(md), "long": len(meta["long"]), "prs": len(meta["prs"]), "events": sum(1 for e in meta["events"] if e["prev"]),
+            "hours": meta["hours"], "activities": len(meta["activities"])}
+
+
 def summary_stale(out_dir: Optional[Path] = None, max_age_h: float = 24) -> bool:
     p = Path(out_dir or config.REPORT_DIR).expanduser() / "year_summary.md"
     return not p.exists() or (time.time() - p.stat().st_mtime) > max_age_h * 3600
 
 
 def after_sync(store: Store, new_ids: Iterable[int], out_dir: Optional[Path] = None, force_summary: bool = False) -> dict[str, Any]:
-    """同步後：有細節的新訓練各寫一份報告（最新的那筆也更新 latest_session.md）；年度總結在有新報告、不存在或超過一天時重寫。
+    """同步後：有細節的新訓練各寫一份報告（最新的那筆也更新 latest_session.md）；年度總結與標誌性紀錄在有新報告、不存在或超過一天時重寫。
     任何一步失敗只記 log，不讓同步失敗。"""
-    out: dict[str, Any] = {"sessions": [], "summary": None, "errors": []}
+    out: dict[str, Any] = {"sessions": [], "summary": None, "milestones": None, "errors": []}
     ids = sorted({int(i) for i in new_ids}, key=lambda i: (store.get_activity(i).start_time if store.get_activity(i) and store.get_activity(i).start_time else datetime.min))
     for aid in ids:
         s = store.get_activity(aid)
@@ -986,6 +1150,11 @@ def after_sync(store: Store, new_ids: Iterable[int], out_dir: Optional[Path] = N
         except Exception as e:  # noqa: BLE001
             log.exception("寫年度總結失敗")
             out["errors"].append(f"summary: {e}")
+        try:
+            out["milestones"] = write_milestones_report(store, out_dir)
+        except Exception as e:  # noqa: BLE001
+            log.exception("寫標誌性紀錄失敗")
+            out["errors"].append(f"milestones: {e}")
     return out
 
 

@@ -45,7 +45,7 @@ HELP = """我是你的 Garmin AI 教練。直接打字就能聊，問題會連�
 /status  今天的身體狀況
 /activities  最近的訓練
 /splits [activity_id]  某次訓練的每圈/每公里分段（不經過模型，免費）
-/report [activity_id|year|all]  產生給 ChatGPT 讀的完整報告檔（Markdown），直接傳到這裡；不給參數 = 最近一次訓練
+/report [activity_id|year|pb|all]  產生給 ChatGPT 讀的報告檔（Markdown）直接傳到這裡：不給參數 = 最近一次訓練；year = 一年總結；pb = 標誌性紀錄（超過 2 小時、PR、個人最佳前 5）
 /tools  這段對話呼叫過哪些工具
 /cost  今天與本月的 AI 費用（含網路搜尋）
 /web [id]  網路搜尋紀錄；給 id 看那一筆的完整內容
@@ -379,7 +379,7 @@ class CoachService:
         return {"new": new_ids, "reports": (rep or {}).get("sessions", []), "summary": (rep or {}).get("summary")}
 
     def report(self, arg: Optional[str] = None) -> dict[str, Any]:
-        """/report：產生報告檔並回傳要傳送的檔案路徑。arg = 空/latest/活動 id/year/all。"""
+        """/report：產生報告檔並回傳要傳送的檔案路徑。arg = 空/latest/活動 id/year/pb/all。"""
         store = self._store()
         arg = (arg or "").strip().lower()
         files: list[str] = []
@@ -392,8 +392,12 @@ class CoachService:
             r = R.write_year_report(store)
             files += [r["md"]] + ([r["csv"]] if r["csv"] else [])
             lines.append(f"年度總結：{r['start']}~{r['end']}，{r['activities']} 筆活動（{r['chars']:,} 字）")
+        if arg in ("pb", "pr", "milestones", "all", "紀錄"):
+            r = R.write_milestones_report(store)
+            files.append(r["md"])
+            lines.append(f"標誌性紀錄：超過 {r['hours']:g} 小時 {r['long']} 筆、Garmin PR {r['prs']} 筆、刷新紀錄 {r['events']} 次（{r['chars']:,} 字）")
         if not files:
-            lines.append("用法：/report（最近一次訓練）、/report 活動id、/report year（一年總結）、/report all")
+            lines.append("用法：/report（最近一次訓練）、/report 活動id、/report year（一年總結）、/report pb（標誌性紀錄）、/report all")
         lines.append(f"檔案也存在 {config.REPORT_DIR}")
         return {"files": files, "text": "\n".join(lines)}
 
@@ -466,7 +470,7 @@ class CoachBot:
             BotCommand("continue", "接續上一段對話"), BotCommand("end", "結束對話並整理記憶"),
             BotCommand("status", "今天身體狀況"), BotCommand("activities", "最近的訓練"),
             BotCommand("tools", "這段對話用過的工具"), BotCommand("cost", "今天/本月 AI 費用"), BotCommand("model", "分流 auto/simple/deep"),
-            BotCommand("splits", "某次訓練的分段表（免費）"), BotCommand("report", "給 ChatGPT 讀的完整報告檔（最近一次 / year / all）"),
+            BotCommand("splits", "某次訓練的分段表（免費）"), BotCommand("report", "給 ChatGPT 讀的報告檔（最近一次 / year / pb / all）"),
             BotCommand("web", "網路搜尋紀錄 / 快取"), BotCommand("help", "說明"),
         ])
         self._idle_task = asyncio.create_task(self._idle_loop())   # 保留參考，避免被 GC

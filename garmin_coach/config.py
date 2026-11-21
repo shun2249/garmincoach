@@ -76,6 +76,7 @@ REPORT_AUTO = os.getenv("REPORT_AUTO", "1") == "1"                      # 同步
 REPORT_CSV = os.getenv("REPORT_CSV", "1") == "1"                        # 單次報告另附完整逐秒 CSV；年度總結另附活動清單 CSV
 REPORT_STEP_S = int(os.getenv("REPORT_STEP_S", "0"))                    # 報告內逐秒表的間距（秒）；0 = 依時長自動（≤30 分 15 秒、≤90 分 30 秒、其餘 60 秒）
 REPORT_SUMMARY_DAYS = int(os.getenv("REPORT_SUMMARY_DAYS", "365"))      # 年度總結涵蓋天數
+REPORT_LONG_HOURS = float(os.getenv("REPORT_LONG_HOURS", "2"))        # 標誌性紀錄：超過幾小時的訓練算「長時間」
 # Telegram bot 定時同步 Garmin（分鐘；0 = 關閉）：抓最近 3 天活動清單，有新訓練就補細節、寫報告，並把 Markdown 傳給白名單裡的數字 id
 AUTO_SYNC_MINUTES = int(os.getenv("AUTO_SYNC_MINUTES", "15"))
 REPORT_TELEGRAM = os.getenv("REPORT_TELEGRAM", "1") == "1"              # 自動同步到新訓練時把報告檔傳到 Telegram

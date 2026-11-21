@@ -102,9 +102,10 @@ garmin_project/
 目的：使用者把檔案丟給 ChatGPT 網頁版問問題，所以要「完整但好讀」。
 - `session_report(store, activity_id)` → Markdown：運動員基準（profile 的 hr_zones / power_zones 邊界 + 本次 `hr_zone_s` / `power_zone_s` 併成一表）、摘要（模型欄位 + raw `summaryDTO` 的體力、BB 變化、impactLoad、totalWork、waterEstimated）、環境、raw `splitSummaries`（跑/走/站）、每圈表（優先用 raw `lapDTOs`，欄位比 `Split` 多：GAP、NP、步幅、觸地、垂振、溫度；沒有 raw 才退回 `splits`）、逐秒表（`timeseries()` 讀 raw details，`downsample()` 每 `auto_step` 秒一列：≤30 分 15 秒、≤90 分 30 秒、其餘 60 秒；`REPORT_STEP_S` 可固定）、主觀回饋、訓練日完整每日欄位 + 前 6 天到隔天的表、`metric_history` 每月最後值、近 14 天與 8 週表、`Context.snapshot` + 筆記、名詞表。
 - `year_report(store, days)`：`activities_between` 一年 → 依項目總覽、每月 / 每週（`_sport_group` 分 run / ride / swim / strength / other）、跑步月表（≥20 分的平均配速 / 心率 / 有氧效率 m/min/bpm / Pa:Hr）與最佳（最長、≥5/10/21 km 最快、最高負荷、最大爬升、Garmin PR）、騎車 / 游泳月表與最佳、指標月 × 指標表 + 首尾變化、每日恢復月平均、體重（profile `latest_weight` + raw `weigh_ins`）、賽事（events kind=race，done 的附當天活動）、傷病（events illness/injury/constraint + notes injury/illness 含已結案）、情境、全部活動表（含 RPE、PR、細節等級）。
-- 寫檔：`write_session_report` → `sessions/<YYYY-MM-DD_HHMM_sport_id>.md`（+ `.csv` 全部樣本，欄名照 `TS_COLS`），最新一筆再複製成 `latest_session.md`；`write_year_report` → `year_summary.md` + `year_summary_activities.csv`；第一次寫目錄會放一份 `README.md`。
-- `after_sync(store, new_ids)`：有細節（sources 含 activity）的新 id 各寫一份；list-only 略過（fill_details 補齊時再寫）；總結在有新報告 / 不存在 / `summary_stale` 超過 24 小時時重寫。失敗只記 log 不讓同步失敗。`sync_activities` / `fill_details` 多了 `collect` 參數回報這次動到的 id。
-- 觸發：CLI `cmd_sync` 結尾（`--no-report` 關）；Telegram `CoachService.sync()`（開新對話）與 `auto_sync()`（`_auto_sync_loop` 每 `AUTO_SYNC_MINUTES` 分鐘：只 `sync_activities` 3 天，有新 id 才 `sync_daily` 今昨兩天 + 寫報告 + 更新 `last_sync`；沒新活動但總結過期也會重寫總結）。新報告排進 `svc.pending_reports`，bot 的 `_flush_reports` 傳給該對話或白名單數字 id（`REPORT_TELEGRAM`）。`/report [id|year|all]` 直接產生並傳檔。
+- `milestones_report(store)`：全部活動（不限一年）。`pb_categories()` 定義類別（group / label / cond / score 越大越好 / fmt）：跑步 ≥5/10/15/21.1/30/42.2 km 最快平均配速、最長距離 / 時間、爬升、負荷、≥20 分功率；騎車最長、≥60 分 NP / 功率 / 戶外速度、爬升、負荷；游泳最長、≥1 km 配速；多項最長。`pb_top` 前 5（同成績早的優先）、`pb_timeline` 依時間掃一遍每次刷新就記一筆（prev=None 是首次）、`fastest_km_laps` 從 `splits` 找 950–1050 m 的分段。另列超過 `REPORT_LONG_HOURS` 小時的訓練與 `is_pr` 的活動。
+- 寫檔：`write_session_report` → `sessions/<YYYY-MM-DD_HHMM_sport_id>.md`（+ `.csv` 全部樣本，欄名照 `TS_COLS`），最新一筆再複製成 `latest_session.md`；`write_year_report` → `year_summary.md` + `year_summary_activities.csv`；`write_milestones_report` → `milestones.md`；第一次寫目錄會放一份 `README.md`。
+- `after_sync(store, new_ids)`：有細節（sources 含 activity）的新 id 各寫一份；list-only 略過（fill_details 補齊時再寫）；總結與標誌性紀錄在有新報告 / 不存在 / `summary_stale` 超過 24 小時時重寫。失敗只記 log 不讓同步失敗。`sync_activities` / `fill_details` 多了 `collect` 參數回報這次動到的 id。
+- 觸發：CLI `cmd_sync` 結尾（`--no-report` 關）；Telegram `CoachService.sync()`（開新對話）與 `auto_sync()`（`_auto_sync_loop` 每 `AUTO_SYNC_MINUTES` 分鐘：只 `sync_activities` 3 天，有新 id 才 `sync_daily` 今昨兩天 + 寫報告 + 更新 `last_sync`；沒新活動但總結過期也會重寫總結）。新報告排進 `svc.pending_reports`，bot 的 `_flush_reports` 傳給該對話或白名單數字 id（`REPORT_TELEGRAM`）。`/report [id|year|pb|all]` 直接產生並傳檔。
 - 坑：Garmin 逐秒 `directRunCadence` 是單腳值（約 85），`directDoubleCadence` 才是步/分（約 170）；報告與 `Tools.get_activity_timeseries` 都改用雙腳值，沒有就 ×2。`multi_sport` 顯示 km/h 不顯示配速。`eventType` 全是 uncategorized，比賽只能靠 events 表；`isPR` 存進 `is_pr`（2026-11-21 加欄位，`reprocess` 回填）。
 
 ## 5. 資料庫
@@ -161,7 +162,7 @@ garmin_project/
 | TELEGRAM_ALLOWED_USERS | 逗號分隔，數字 id 或 @username |
 | TELEGRAM_IDLE_MINUTES | 預設 30 |
 | AUTO_SYNC_MINUTES / REPORT_TELEGRAM | bot 定時輕量同步間隔（分鐘，0 關；預設 15）/ 新報告傳到 Telegram（預設 1） |
-| REPORT_DIR / REPORT_AUTO / REPORT_CSV / REPORT_STEP_S / REPORT_SUMMARY_DAYS | 報告目錄（作者 ~/Dropbox/garmincoach-reports；預設 briefs/）/ 同步後自動寫（1）/ 附 CSV（1）/ 逐秒表間距（0 = 自動）/ 總結天數（365） |
+| REPORT_DIR / REPORT_AUTO / REPORT_CSV / REPORT_STEP_S / REPORT_SUMMARY_DAYS / REPORT_LONG_HOURS | 報告目錄（作者 ~/Dropbox/garmincoach-reports；預設 briefs/）/ 同步後自動寫（1）/ 附 CSV（1）/ 逐秒表間距（0 = 自動）/ 總結天數（365）/ 標誌性紀錄的長時間門檻（2 小時） |
 
 秘密只放 `.env`（gitignore、chmod 600）。**不要在任何輸出、commit、文件裡印出密碼、API key、bot token。**
 
@@ -195,6 +196,7 @@ cd ~/garmin_project
 python -m garmin_coach report all                 # 最近一次訓練 + 年度總結 → REPORT_DIR（含 CSV）
 python -m garmin_coach report session 25147305678 --step 30
 python -m garmin_coach report year --days 180
+python -m garmin_coach report milestones --hours 2   # 標誌性紀錄：長時間訓練、Garmin PR、個人最佳前 5、破紀錄時間線
 python -m garmin_coach report backfill --days 365 # 替有細節、還沒有檔的舊訓練補寫
 python -m garmin_coach report dir
 ```
@@ -237,7 +239,7 @@ tests/run.sh          # 八支全部跑，約 1–2 分鐘，不打任何外部 
 | tests/test_reuse.py | 問答重用（假向量）：相似命中、「重新」、不相關 |
 | tests/test_web.py | 網路搜尋（假子模型 + 假向量）：知識庫擋下、放行並完整紀錄與費用、exact/相似/中間地帶快取、ignore_cache、cache_id、related_cached、未找到 TTL、每日與每段對話上限、關閉、失敗、Coach 整合、真實 API 回傳形狀解析 |
 | tests/test_kb.py | 知識庫發布（假論文 + 假向量）：float16 載入與混用、export↔download 往返、sha256 驗證、FTS 重建、覆蓋保護、論文清單寫讀與照清單重建 |
-| tests/test_report.py | 訓練報告：單次 / 年度總結段落與 CSV、逐秒步頻（單腳 ×2 / 雙腳）、配速或速度呈現、after_sync 寫檔策略（list-only 不寫、總結 24 小時）、backfill、空資料庫；test_telegram 另測 /report、推送、auto_sync（假 Garmin） |
+| tests/test_report.py | 訓練報告：單次 / 年度總結 / 標誌性紀錄段落與 CSV、PB 前 5 排序與破紀錄時間線、逐秒步頻（單腳 ×2 / 雙腳）、配速或速度呈現、after_sync 寫檔策略（list-only 不寫、總結 24 小時）、backfill、空資料庫；test_telegram 另測 /report、推送、auto_sync（假 Garmin） |
 
 都用 `data/garmin_coach.db` 的複本（TEST_DB 環境變數可指定）。**真實對話測試一律 `scripts/ask.py --copy`**，不要污染真實記憶。
 
@@ -305,7 +307,7 @@ tests/run.sh          # 八支全部跑，約 1–2 分鐘，不打任何外部 
 | 045c85e | 開新對話自動 sync（移除 /sync）；回答不標論文出處；閒置 30 分鐘；結束訊息只留摘要 |
 | （公開版） | 公開到 GitHub：README 改成新使用者導向、MIT 授權、tests/synth.py 合成資料庫（沒有真實 DB 也能跑測試）、WEB_SEARCH_COUNTRY/TIMEZONE 可設定、文件去除個人識別資料、git 歷史從單一 commit 重新開始；知識庫發布：`kb export` / `kb download`（float16 打包 69 MB，GitHub Release）、`kb manifest` / `kb build --manifest`（`kb/papers.tsv` 論文清單）、tests/test_kb.py |
 
-| （2026-11-21） | 訓練報告 `report.py`（單次 + 年度總結，Markdown + CSV → REPORT_DIR / Dropbox）、`report` 指令、sync 後 `after_sync`、bot 定時同步 `AUTO_SYNC_MINUTES` + 新報告推送、`/report`、`is_pr` 欄位、逐秒步頻改雙腳值、tests/test_report.py |
+| （2026-11-21） | 訓練報告 `report.py`（單次 + 年度總結 + 標誌性紀錄 milestones.md，Markdown + CSV → REPORT_DIR / Dropbox）、`report` 指令、sync 後 `after_sync`、bot 定時同步 `AUTO_SYNC_MINUTES` + 新報告推送、`/report`、`is_pr` 欄位、逐秒步頻改雙腳值、tests/test_report.py |
 
 ## 11a. 進行中的觀察（2026-10-20 起一週）
 

@@ -31,5 +31,5 @@
 - 看 AI 拿到什麼：`tool preflight`、`tool get_health_status`
 - 記憶：`context show|note|event|interest`
 - 知識庫：`kb download`（抓發布版）/ `kb search` / `kb build --manifest`（照 kb/papers.tsv 重建）/ `kb build --topics X` / `kb stats`；發布新版：`kb export` + `kb manifest`（HANDOFF §7）
-- 報告（給 ChatGPT 讀）：`report all` / `report session ID` / `report year` / `report backfill --days N`，寫到 REPORT_DIR（作者指向 Dropbox）；`sync` 後與 bot 定時同步會自動產生（`report.after_sync`）
+- 報告（給 ChatGPT 讀）：`report all` / `report session ID` / `report year` / `report milestones` / `report backfill --days N`，寫到 REPORT_DIR（作者指向 Dropbox）；`sync` 後與 bot 定時同步會自動產生（`report.after_sync`）
 - 網路搜尋：`web list` / `web show ID`；`web search "..." --reason ...` 會真的上網（花錢）並寫進真實資料庫，測試請用 `scripts/ask.py --copy`

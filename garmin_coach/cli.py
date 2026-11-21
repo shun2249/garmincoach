@@ -74,6 +74,8 @@ def cmd_sync(args: argparse.Namespace) -> None:
                 print(f"報告: {x['md']}")
             if r["summary"]:
                 print(f"年度總結: {r['summary']['md']}")
+            if r["milestones"]:
+                print(f"標誌性紀錄: {r['milestones']['md']}")
         print("資料庫統計:", store.counts())
 
 
@@ -146,6 +148,9 @@ def cmd_report(args: argparse.Namespace) -> None:
         if args.report_cmd in ("year", "all"):
             r = R.write_year_report(store, out, days=getattr(args, "days", None) or None, with_csv=with_csv)
             print(f"年度總結: {r['md']}（{r['start']}~{r['end']}，{r['activities']} 筆活動，{r['chars']:,} 字" + (f"，CSV {r['csv']}" if r["csv"] else "") + "）")
+        if args.report_cmd in ("milestones", "all"):
+            r = R.write_milestones_report(store, out, long_hours=getattr(args, "hours", None))
+            print(f"標誌性紀錄: {r['md']}（超過 {r['hours']:g} 小時 {r['long']} 筆、Garmin PR {r['prs']} 筆、刷新紀錄 {r['events']} 次，{r['chars']:,} 字）")
         if args.report_cmd == "backfill":
             done = R.backfill(store, days=args.days, out_dir=out, limit=args.limit)
             for x in done:
@@ -358,16 +363,18 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--save", action="store_true", help="存到 briefs/<id>.md")
     b.set_defaults(fn=cmd_brief)
 
-    rp = sp.add_parser("report", help="給 ChatGPT 讀的訓練報告（Markdown + CSV），寫到 REPORT_DIR（可指向 Dropbox）")
+    rp = sp.add_parser("report", help="給 ChatGPT 讀的訓練報告（單次 / 年度總結 / 標誌性紀錄；Markdown + CSV），寫到 REPORT_DIR（可指向 Dropbox）")
     rsp = rp.add_subparsers(dest="report_cmd", required=True)
     rs = rsp.add_parser("session", help="單次訓練完整報告（預設最近一次）")
     rs.add_argument("activity_id", nargs="?", default="latest"); rs.add_argument("--step", type=int, help="逐秒表間距（秒），預設依時長自動")
     ry = rsp.add_parser("year", help="過去一年訓練總結"); ry.add_argument("--days", type=int, help="涵蓋天數，預設 REPORT_SUMMARY_DAYS（365）")
-    rsp.add_parser("all", help="最近一次訓練報告 + 年度總結")
+    rm = rsp.add_parser("milestones", help="標誌性訓練紀錄：超過 N 小時的訓練、Garmin PR、各類別個人最佳前 5、破紀錄時間線（全部資料）")
+    rm.add_argument("--hours", type=float, help="幾小時以上算長時間，預設 REPORT_LONG_HOURS（2）")
+    rsp.add_parser("all", help="最近一次訓練報告 + 年度總結 + 標誌性紀錄")
     rb = rsp.add_parser("backfill", help="替最近 N 天內有細節、還沒有報告檔的活動補寫報告")
     rb.add_argument("--days", type=int, default=90); rb.add_argument("--limit", type=int)
     rsp.add_parser("dir", help="印出報告輸出目錄")
-    for sub in (rs, ry, rsp.choices["all"], rb):
+    for sub in (rs, ry, rm, rsp.choices["all"], rb):
         sub.add_argument("--out", help="輸出目錄，預設 REPORT_DIR")
         sub.add_argument("--no-csv", action="store_true", help="不附 CSV")
     rp.set_defaults(fn=cmd_report)

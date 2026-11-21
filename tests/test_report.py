@@ -71,6 +71,30 @@ with Store(DB) as store:
     print(f"year: {y['start']}~{y['end']} {y['activities']} 筆, {y['chars']} 字")
     y90 = R.year_report(store, days=90)[1]; assert (y90["end"] - y90["start"]).days == 89
 
+    # ---- 標誌性訓練紀錄（全部資料）
+    all_acts = store.activities_between(date(1970, 1, 1), date.today())
+    m = R.write_milestones_report(store, out)
+    mmd = Path(m["md"]).read_text(encoding="utf-8")
+    for h in ("## 運動員基準", f"## 超過 {m['hours']:g} 小時的訓練（{m['long']} 筆）", "## Garmin 標記的個人紀錄", "## 個人最佳（各類別前 5 名）", "### 跑步", "#### 最長距離",
+              "## 破紀錄時間線", "## 附錄：名詞解釋"):
+        assert h in mmd, h
+    assert m["md"].endswith("milestones.md") and m["activities"] == len(all_acts)
+    assert m["long"] == sum(1 for a in all_acts if (a.duration_s or 0) > 7200) and m["prs"] == sum(1 for a in all_acts if a.is_pr)
+    cats = R.pb_categories()
+    run_long = next(c for c in cats if c["group"] == "跑步" and c["label"] == "最長距離")
+    top = R.pb_top(all_acts, run_long)
+    assert 1 <= len(top) <= 5 and all(top[i].distance_m >= top[i + 1].distance_m for i in range(len(top) - 1)), "前 5 名由大到小"
+    ev = R.pb_timeline(all_acts, [run_long])
+    assert ev and ev[0]["prev"] is None and all(ev[i]["act"].distance_m > ev[i - 1]["act"].distance_m for i in range(1, len(ev))), "時間線每筆都要比前紀錄好"
+    assert ev[-1]["act"].activity_id == top[0].activity_id and all(ev[i]["date"] <= ev[i + 1]["date"] for i in range(len(ev) - 1))
+    assert m["events"] == sum(1 for e in R.pb_timeline(all_acts, cats) if e["prev"] is not None)
+    pace5 = next(c for c in cats if c["label"] == "≥5 km 最快平均配速")
+    t5 = R.pb_top(all_acts, pace5); assert all((a.distance_m or 0) >= 4950 for a in t5) and all(t5[i].avg_pace_s_per_km <= t5[i + 1].avg_pace_s_per_km for i in range(len(t5) - 1))
+    laps = R.fastest_km_laps(all_acts)
+    assert len(laps) <= 5 and all(laps[i][0] <= laps[i + 1][0] for i in range(len(laps) - 1)) and all(950 <= sp.distance_m <= 1050 for _, _, sp in laps)
+    assert R.write_milestones_report(store, out, long_hours=0.5)["long"] >= m["long"], "門檻降低筆數不會變少"
+    print(f"milestones: 長時間 {m['long']}, PR {m['prs']}, 刷新 {m['events']}, 1km 分段 {len(laps)}")
+
     # ---- after_sync：list-only 的不寫、有細節的寫；年度總結在有新報告 / 不存在 / 超過一天時重寫
     out2 = Path(tempfile.mkdtemp(prefix="garmin_coach_reports2_"))
     acts = store.recent_activities(400)
@@ -78,12 +102,13 @@ with Store(DB) as store:
     listonly = [a for a in acts if "activity" not in a.sources]
     ids = [detailed[0].activity_id] + ([listonly[0].activity_id] if listonly else [])
     r = R.after_sync(store, ids, out2)
-    assert len(r["sessions"]) == 1 and r["sessions"][0]["activity_id"] == detailed[0].activity_id and r["summary"] and not r["errors"], r
-    r = R.after_sync(store, [], out2); assert r["sessions"] == [] and r["summary"] is None, "剛寫過的總結一天內不重寫"
+    assert len(r["sessions"]) == 1 and r["sessions"][0]["activity_id"] == detailed[0].activity_id and r["summary"] and r["milestones"] and not r["errors"], r
+    assert (out2 / "milestones.md").exists()
+    r = R.after_sync(store, [], out2); assert r["sessions"] == [] and r["summary"] is None and r["milestones"] is None, "剛寫過的總結一天內不重寫"
     old_t = time.time() - 25 * 3600; os.utime(out2 / "year_summary.md", (old_t, old_t))
     r = R.after_sync(store, [], out2); assert r["summary"], "超過一天就重寫"
     r = R.after_sync(store, [999999999], out2); assert r["sessions"] == [] and r["summary"] is None, "不存在的 id 略過"
-    r = R.after_sync(store, [], out2, force_summary=True); assert r["summary"]
+    r = R.after_sync(store, [], out2, force_summary=True); assert r["summary"] and r["milestones"]
 
     # ---- backfill：只補有細節且還沒有檔的；再跑一次沒有新的
     out3 = Path(tempfile.mkdtemp(prefix="garmin_coach_reports3_"))
@@ -107,4 +132,5 @@ with Store(empty) as st:
     except ValueError as e:
         assert "sync" in str(e)
     md, meta = R.year_report(st); assert "這段期間沒有活動" in md and meta["activities"] == []
+    md, meta = R.milestones_report(st); assert "（沒有）" in md and meta["long"] == [] and meta["events"] == []
 print("ALL OK (report)")
