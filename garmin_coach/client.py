@@ -165,7 +165,14 @@ class GarminClient:
             "endurance": self.safe("get_endurance_score", s, e),
             "hill": self.safe("get_hill_score", s, e),
             "running_tolerance": self.safe("get_running_tolerance", s, e),
+            "running_tolerance_daily": self.safe("get_running_tolerance", s, e, "daily"),
         }
+
+    def fetch_tolerance(self, start: date, end: date) -> dict[str, Any]:
+        """只抓跑步耐受度（Garmin 週累計 + 每日 7 天滾動），2 次呼叫；新跑步進來後更新用。"""
+        s, e = start.isoformat(), end.isoformat()
+        return {"running_tolerance": self.safe("get_running_tolerance", s, e),
+                "running_tolerance_daily": self.safe("get_running_tolerance", s, e, "daily")}
 
 
 def dump_raw(path: Path, payload: Any) -> None:

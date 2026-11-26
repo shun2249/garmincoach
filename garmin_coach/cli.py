@@ -58,6 +58,9 @@ def cmd_sync(args: argparse.Namespace) -> None:
             n = S.fill_details(c, store, min_km=args.min_km, days=args.days if args.days_given else None, limit=args.limit,
                                external=None if not args.no_external else False, collect=new_ids)
             print(f"details: {n} 筆補齊細節")
+        if args.what == "tolerance" or (args.what in ("activities", "details") and new_ids and S.has_new_runs(store, new_ids)):
+            n = S.sync_running_tolerance(c, store, days=max(args.days, 35) if args.what == "tolerance" else 35)
+            print(f"tolerance: {n} 筆跑步耐受度")
         if args.what in ("all", "physio"):
             S.sync_physio(c, store, end)
             print("physio: 已更新")
@@ -152,7 +155,7 @@ def cmd_report(args: argparse.Namespace) -> None:
             r = R.write_milestones_report(store, out, long_hours=getattr(args, "hours", None))
             print(f"標誌性紀錄: {r['md']}（超過 {r['hours']:g} 小時 {r['long']} 筆、Garmin PR {r['prs']} 筆、刷新紀錄 {r['events']} 次，{r['chars']:,} 字）")
         if args.report_cmd == "backfill":
-            done = R.backfill(store, days=args.days, out_dir=out, limit=args.limit)
+            done = R.backfill(store, days=args.days, out_dir=out, limit=args.limit, force=args.force)
             for x in done:
                 print(f"補寫: {x['md']}")
             print(f"共 {len(done)} 份")
@@ -320,8 +323,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_parser("login", help="登入 Garmin 並快取 token").set_defaults(fn=cmd_login)
 
     s = sp.add_parser("sync", help="同步資料到本地 SQLite")
-    s.add_argument("what", nargs="?", choices=["all", "daily", "activities", "physio", "profile", "history", "details"], default="all",
-                   help="details = 替只有摘要的活動補抓分段/逐秒（配 --min-km / --days / --limit）")
+    s.add_argument("what", nargs="?", choices=["all", "daily", "activities", "physio", "profile", "history", "details", "tolerance"], default="all",
+                   help="details = 替只有摘要的活動補抓分段/逐秒（配 --min-km / --days / --limit）；tolerance = 只更新跑步耐受度（2 次呼叫，--days 往前幾天）")
     s.add_argument("--min-km", type=float, default=0, help="details：只補至少這麼長的活動")
     s.add_argument("--limit", type=int, default=None, help="details：最多補幾筆")
     s.add_argument("--days", type=int, default=14, help="往前幾天（預設 14）")
@@ -373,6 +376,7 @@ def build_parser() -> argparse.ArgumentParser:
     rsp.add_parser("all", help="最近一次訓練報告 + 年度總結 + 標誌性紀錄")
     rb = rsp.add_parser("backfill", help="替最近 N 天內有細節、還沒有報告檔的活動補寫報告")
     rb.add_argument("--days", type=int, default=90); rb.add_argument("--limit", type=int)
+    rb.add_argument("--force", action="store_true", help="已有檔也重寫（報告格式更新後用）")
     rsp.add_parser("dir", help="印出報告輸出目錄")
     for sub in (rs, ry, rm, rsp.choices["all"], rb):
         sub.add_argument("--out", help="輸出目錄，預設 REPORT_DIR")

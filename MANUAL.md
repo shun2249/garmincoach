@@ -131,6 +131,7 @@ cp .env.example .env && chmod 600 .env
 P=".venv/bin/python -m garmin_coach"
 $P sync all --days 60                                     # 每日恢復 + 活動（含細節）+ 體能 + 身體資料
 $P sync history                                           # 一年指標趨勢
+$P sync tolerance --days 365                              # 只更新跑步耐受度（2 次呼叫）
 $P sync activities --from 2025-04-22 --to 2026-08-31 --list-only   # 回補歷史清單（快，沒細節）
 $P sync details --min-km 15 --days 365                    # 長距離舊活動補分段與逐秒資料
 $P stats                                                  # 確認筆數
@@ -229,14 +230,14 @@ $P kb stats
 
 | 檔案 | 內容 | 大小（作者資料） |
 | --- | --- | --- |
-| `sessions/<日期_時間_項目_id>.md` | 運動員基準（區間邊界 + 本次各區間時間、閾值、FTP、VO2max、體重）、本次摘要（含體力、Body Battery 變化、衝擊負荷、總功）、環境與 AQI、Garmin 跑走分類、每圈分段（配速、GAP、心率、功率、NP、步頻、步幅、觸地、垂振、爬升、溫度）、逐秒表（每 15 / 30 / 60 秒一列依時長）、主觀回饋、訓練日完整恢復（睡眠分期、HRV、RHR、壓力分佈、BB、準備度、負荷、ACWR、熱適應）與前 6 天到隔天的趨勢、13 項體能指標月趨勢、近 14 天訓練、近 8 週量、教練記憶、名詞解釋 | 25–40 KB |
+| `sessions/<日期_時間_項目_id>.md` | 運動員基準（區間邊界 + 本次各區間時間、閾值、FTP、VO2max、體重）、本次摘要（含體力、Body Battery 變化、衝擊負荷、總功）、環境與 AQI、Garmin 跑走分類、每圈分段（配速、GAP、心率、功率、NP、步頻、步幅、觸地、垂振、爬升、溫度）、逐秒表（每 15 / 30 / 60 秒一列依時長）、主觀回饋、訓練日完整恢復（睡眠分期、HRV、RHR、壓力分佈、BB、準備度、負荷、ACWR、熱適應）與前 6 天到隔天的趨勢、跑步耐受度（跑步才有：本次衝擊負荷與係數、當天 / 隔天的 7 天滾動負荷 vs 耐受度與 Garmin 狀態片語、該週累計、近 14 天每日表、近 12 週表）、13 項體能指標月趨勢、近 14 天訓練、近 8 週量、教練記憶、名詞解釋 | 25–45 KB |
 | `sessions/<同名>.csv` | Garmin 回傳的全部逐秒樣本（最多 2000 點），欄位全留並改成好讀的名字（`hr_bpm`、`speed_mps`、`cadence_spm`…） | 100–300 KB |
 | `latest_session.md` / `.csv` | 最近一次的複本，檔名固定 | |
-| `year_summary.md` | 總覽（依項目）、每月 / 每週量（跑 km、騎 h、游 km、重訓）、跑步月表（平均配速、心率、有氧效率、Pa:Hr、最長）與個人最佳、騎車 / 游泳月表、重訓與其他、13 項指標月趨勢與首尾變化、恢復月平均、體重、賽事（含當天活動）、傷病與限制、教練記憶、全部活動清單 | 50–80 KB |
-| `year_summary_activities.csv` | 全部活動 44 個欄位 | 60 KB |
-| `milestones.md` | 標誌性訓練紀錄，涵蓋資料庫全部活動（不限一年）：超過 `REPORT_LONG_HOURS`（2）小時的訓練表、Garmin 標記的 PR（`is_pr`）、各類別個人最佳前 5 名（跑步 ≥5/10/15/21.1/30/42.2 km 最快平均配速、最長距離 / 時間、最大爬升、最高負荷、≥20 分最高功率；騎車最長距離 / 時間、≥60 分最高 NP / 功率 / 戶外速度、爬升、負荷；游泳最長與 ≥1 km 最快；多項最長；最快單公里分段）、破紀錄時間線（每次刷新列出成績與前紀錄） | 30–60 KB |
+| `year_summary.md` | 總覽（依項目）、每月 / 每週量（跑 km、騎 h、游 km、重訓）、跑步月表（平均配速、衝擊負荷、心率、有氧效率、Pa:Hr、最長）與個人最佳、跑步耐受度（耐受度期初期末與最高最低、超過耐受度的週、每日狀態分佈、每月 7 天滾動統計、每週累計表）、騎車 / 游泳月表、重訓與其他、13 項指標月趨勢與首尾變化、恢復月平均、體重、賽事（含當天活動）、傷病與限制、教練記憶、全部活動清單 | 50–80 KB |
+| `year_summary_activities.csv` | 全部活動 45 個欄位 | 60 KB |
+| `milestones.md` | 標誌性訓練紀錄，涵蓋資料庫全部活動（不限一年）：超過 `REPORT_LONG_HOURS`（2）小時的訓練表、Garmin 標記的 PR（`is_pr`）、跑步耐受度與週衝擊負荷（最高週衝擊負荷前 5、耐受度最高點）、各類別個人最佳前 5 名（跑步 ≥5/10/15/21.1/30/42.2 km 最快平均配速、最長距離 / 時間、最大爬升、最高負荷、最高單次衝擊負荷、≥20 分最高功率；騎車最長距離 / 時間、≥60 分最高 NP / 功率 / 戶外速度、爬升、負荷；游泳最長與 ≥1 km 最快；多項最長；最快單公里分段）、破紀錄時間線（每次刷新列出成績與前紀錄） | 30–60 KB |
 
-產生時機：(1) 終端機 `sync` 結束時 `report.after_sync`：有細節的新訓練各寫一份；年度總結與標誌性紀錄在有新報告、檔案不存在或超過 24 小時時重寫（`--no-report` 或 `REPORT_AUTO=0` 關閉）。(2) Telegram bot 每 `AUTO_SYNC_MINUTES`（60）分鐘 `auto_sync`：只抓活動清單（1 次呼叫），有新活動才補細節 + 重抓今昨每日資料 + 寫報告，並把 Markdown 傳給白名單裡的數字 id（`REPORT_TELEGRAM`）；每天 `DAILY_SYNC_AT`（08:00）`full_sync`：每日恢復 3 天、活動、體能快照、身體資料、一年指標歷史，並強制重寫年度總結與標誌性紀錄；開新對話的自動同步也會寫報告。(3) 手動 `report ...` 或 `/report`。
+產生時機：(1) 終端機 `sync` 結束時 `report.after_sync`：有細節的新訓練各寫一份；年度總結與標誌性紀錄在有新報告、檔案不存在或超過 24 小時時重寫（`--no-report` 或 `REPORT_AUTO=0` 關閉）。(2) Telegram bot 每 `AUTO_SYNC_MINUTES`（60）分鐘 `auto_sync`：只抓活動清單（1 次呼叫），有新活動才補細節 + 重抓今昨每日資料（新活動裡有跑步再更新跑步耐受度，2 次呼叫）+ 寫報告，並把 Markdown 傳給白名單裡的數字 id（`REPORT_TELEGRAM`）；每天 `DAILY_SYNC_AT`（08:00）`full_sync`：每日恢復 3 天、活動、體能快照、身體資料、一年指標歷史，並強制重寫年度總結與標誌性紀錄；開新對話的自動同步也會寫報告。(3) 手動 `report ...` 或 `/report`。
 步頻注意：Garmin 逐秒資料的 `directRunCadence` 是單腳值，報告與 `get_activity_timeseries` 都改用 `directDoubleCadence`（每分鐘步數），舊裝置沒有就 ×2。
 
 ## 5. 資料同步與資料庫
@@ -257,7 +258,7 @@ $P kb stats
 3. `normalize_activity()` → `TrainingSession`：單位換算、心率漂移（後半 / 前半 − 1）、Pa:Hr 與 Pw:Hr 解耦、區間時間、跑步動態、天氣；`EXTERNAL_AQI=1` 時另打 Open-Meteo 拿活動當時的 AQI / PM2.5。
 4. 細節層級記在 `detail_level`：list（只有清單摘要）或 full。現在 344 筆裡約 65 筆是 full（10/7 之後全部、一年內 ≥ 15 km、近 90 天全部），其餘用 `sync details --limit N` 分批補。
 
-**其他**：`sync physio` 拿乳酸閾值 / FTP / 比賽預測快照；`sync profile` 拿身體資料、心率與功率區間、裝置；`sync history` 拿一年指標序列（VO2max、LT、預測、耐力與爬坡分數、熱適應）。`sync all` = daily + activities + physio + profile。
+**其他**：`sync physio` 拿乳酸閾值 / FTP / 比賽預測快照；`sync profile` 拿身體資料、心率與功率區間、裝置；`sync history` 拿一年指標序列（VO2max、LT、預測、耐力與爬坡分數、熱適應、跑步耐受度的週累計與每日 7 天滾動負荷）；`sync tolerance --days N` 只更新跑步耐受度（2 次呼叫），`sync activities` / `sync details` 抓到新跑步時會自動帶一次。`sync all` = daily + activities + physio + profile。
 
 **節流與風險**：每次 Garmin 呼叫間隔 `GARMIN_API_PAUSE`（0.4 秒）。Garmin 對短時間大量請求回 429，不要重複登入、不要一次回補幾百筆細節。
 

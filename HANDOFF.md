@@ -106,6 +106,7 @@ garmin_project/
 - 寫檔：`write_session_report` → `sessions/<YYYY-MM-DD_HHMM_sport_id>.md`（+ `.csv` 全部樣本，欄名照 `TS_COLS`），最新一筆再複製成 `latest_session.md`；`write_year_report` → `year_summary.md` + `year_summary_activities.csv`；`write_milestones_report` → `milestones.md`；第一次寫目錄會放一份 `README.md`。
 - `after_sync(store, new_ids)`：有細節（sources 含 activity）的新 id 各寫一份；list-only 略過（fill_details 補齊時再寫）；總結與標誌性紀錄在有新報告 / 不存在 / `summary_stale` 超過 24 小時時重寫。失敗只記 log 不讓同步失敗。`sync_activities` / `fill_details` 多了 `collect` 參數回報這次動到的 id。
 - 觸發：CLI `cmd_sync` 結尾（`--no-report` 關）；Telegram `CoachService.sync()`（開新對話）與 `auto_sync()`（`_auto_sync_loop` 每 `AUTO_SYNC_MINUTES` 分鐘：只 `sync_activities` 3 天，有新 id 才 `sync_daily` 今昨兩天 + 寫報告 + 更新 `last_sync`；沒新活動但總結過期也會重寫總結）；`full_sync()`（`_daily_sync_loop` 每天 `DAILY_SYNC_AT`，`seconds_until` 用 `WEB_SEARCH_TIMEZONE` 算下一次：daily 3 天 + activities + physio + profile + history 365 天，`after_sync(force_summary=True)` 一定重寫總結與標誌性紀錄；約 35 次 Garmin 呼叫）。新報告排進 `svc.pending_reports`，bot 的 `_flush_reports` 傳給該對話或白名單數字 id（`REPORT_TELEGRAM`）。`/report [id|year|pb|all]` 直接產生並傳檔。
+- 跑步耐受度（2026-11-26）：Garmin `/metrics-service/metrics/runningtolerance/stats` 有兩種 aggregation——weekly（`tolerance` / `totalImpactLoad` / `totalDistance`，Garmin 週是週日–週六；進行中的週 `calendarDate` = 抓取日，所以會一天一筆快照）與 daily（`acuteImpactLoad` 7 天滾動負荷、`acuteTolerance`、`runningToleranceFeedBackPhrase`：LOW_LOAD_xDAYS / MEDIUM_LOAD / ABOVE_TOLERANCE…），單位全是公尺。`client.fetch_history` 兩種都抓，`fetch_tolerance` 只抓這兩個；`normalize_history` 存成 `run_tolerance`（value = 耐受度，extra impact_load / distance_m / start / end）與 `run_impact_load_7d`（value = 7 天負荷，extra tolerance / distance_m / phrase）；`TrainingSession.impact_load` 來自 summaryDTO.impactLoad（只有抓細節的活動有，較舊的資料 Garmin 沒給）。report：`tolerance_weeks` 依週起日分組、同週只留最新快照並標 `partial` / `through`；`tolerance_days`；三個段落 `tolerance_session_section`（跑步才有：本次衝擊負荷與係數、當天 / 隔天 7 天滾動、該週累計、近 14 天表、近 12 週表）/ `tolerance_year_section`（跑步段落之後）/ `tolerance_milestones_section`（PR 之後：最高週負荷前 5、耐受度最高點）；`METRIC_HIDDEN` 讓每日負荷不進一般指標表；`_fmt_metric` 把 `run_tolerance` 轉 km；PB 類別多「最高單次衝擊負荷」；逐秒表多「衝擊係數」（`directImpactLoadFactor`）；跑步月表多「衝擊負荷km」；CSV 多 `impact_load`。更新時機：`sync_history`（每日 08:00 `full_sync`）抓一年；`sync_running_tolerance`（2 次呼叫，raw 寫 `physio/tolerance/<日期>.json`，`reprocess` 會與 `history_*.json` 依日期一起套用）在 `auto_sync` 與 CLI `sync activities|details` 抓到新跑步（`has_new_runs`）時跑；手動 `sync tolerance --days N`。報告格式改了用 `report backfill --days 365 --force` 全部重寫。
 - 坑：Garmin 逐秒 `directRunCadence` 是單腳值（約 85），`directDoubleCadence` 才是步/分（約 170）；報告與 `Tools.get_activity_timeseries` 都改用雙腳值，沒有就 ×2。`multi_sport` 顯示 km/h 不顯示配速。`eventType` 全是 uncategorized，比賽只能靠 events 表；`isPR` 存進 `is_pr`（2026-11-21 加欄位，`reprocess` 回填）。
 
 ## 5. 資料庫
@@ -197,7 +198,8 @@ python -m garmin_coach report all                 # 最近一次訓練 + 年度�
 python -m garmin_coach report session 25147305678 --step 30
 python -m garmin_coach report year --days 180
 python -m garmin_coach report milestones --hours 2   # 標誌性紀錄：長時間訓練、Garmin PR、個人最佳前 5、破紀錄時間線
-python -m garmin_coach report backfill --days 365 # 替有細節、還沒有檔的舊訓練補寫
+python -m garmin_coach report backfill --days 365 # 替有細節、還沒有檔的舊訓練補寫（--force 已有檔也重寫：報告格式更新後用）
+python -m garmin_coach sync tolerance --days 365  # 只更新跑步耐受度（週累計 + 每日 7 天負荷，2 次呼叫）
 python -m garmin_coach report dir
 ```
 平常不用手動：`sync` 結尾與 bot 定時同步會自動寫；Telegram `/report`、`/report year` 直接傳檔。Dropbox 用戶端要在跑（`dropbox status`）檔案才會同步到手機。
@@ -308,6 +310,7 @@ tests/run.sh          # 八支全部跑，約 1–2 分鐘，不打任何外部 
 | （公開版） | 公開到 GitHub：README 改成新使用者導向、MIT 授權、tests/synth.py 合成資料庫（沒有真實 DB 也能跑測試）、WEB_SEARCH_COUNTRY/TIMEZONE 可設定、文件去除個人識別資料、git 歷史從單一 commit 重新開始；知識庫發布：`kb export` / `kb download`（float16 打包 69 MB，GitHub Release）、`kb manifest` / `kb build --manifest`（`kb/papers.tsv` 論文清單）、tests/test_kb.py |
 
 | （2026-11-21） | 訓練報告 `report.py`（單次 + 年度總結 + 標誌性紀錄 milestones.md，Markdown + CSV → REPORT_DIR / Dropbox）、`report` 指令、sync 後 `after_sync`、bot 每小時檢查 `AUTO_SYNC_MINUTES` + 每天 `DAILY_SYNC_AT` 完整更新 + 新報告推送、`/report`、`is_pr` 欄位、逐秒步頻改雙腳值、tests/test_report.py |
+| （2026-11-26） | 跑步耐受度詳細資料：`run_impact_load_7d`（每日 7 天滾動負荷 + Garmin 狀態片語）、`TrainingSession.impact_load`、三份報告各加「跑步耐受度」段落、逐秒衝擊係數、PB 類別「最高單次衝擊負荷」、`sync tolerance` / `sync_running_tolerance`（新跑步自動帶）、`report backfill --force` |
 
 ## 11a. 進行中的觀察（2026-10-20 起一週）
 

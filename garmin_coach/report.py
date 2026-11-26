@@ -17,6 +17,7 @@ from __future__ import annotations
 import csv
 import json
 import logging
+import re
 import shutil
 import statistics
 import time
@@ -41,9 +42,10 @@ SPORT_LABELS = {
 METRIC_LABELS = {
     "vo2max_run": "VO2max（跑）", "vo2max_cycle": "VO2max（騎）", "lt_hr": "乳酸閾值心率", "lt_pace_s_per_km": "乳酸閾值配速", "run_ftp_w": "跑步 FTP (W)",
     "pred_5k_s": "預測 5K", "pred_10k_s": "預測 10K", "pred_half_s": "預測半馬", "pred_marathon_s": "預測全馬",
-    "endurance_score": "耐力分數", "hill_score": "爬坡分數", "run_tolerance": "跑步耐受度", "heat_acclimation_pct": "熱適應 %",
+    "endurance_score": "耐力分數", "hill_score": "爬坡分數", "run_tolerance": "跑步耐受度 km/週", "heat_acclimation_pct": "熱適應 %",
 }
 METRIC_ORDER = list(METRIC_LABELS)
+METRIC_HIDDEN = {"run_impact_load_7d"}      # 有專門段落（跑步耐受度），不進一般指標趨勢
 # 逐秒資料欄位：Garmin metricDescriptors key → (CSV 欄名, 報告表格標題)；沒列的 key 在 CSV 原名保留
 TS_COLS: dict[str, tuple[str, str]] = {
     "sumDuration": ("t_s", "時間"), "sumElapsedDuration": ("elapsed_s", ""), "sumMovingDuration": ("moving_s", ""), "directTimestamp": ("timestamp_ms", ""),
@@ -53,7 +55,7 @@ TS_COLS: dict[str, tuple[str, str]] = {
     "directGroundContactTime": ("gct_ms", "觸地ms"), "directVerticalOscillation": ("vert_osc_cm", "垂振cm"), "directVerticalRatio": ("vert_ratio_pct", "垂比%"),
     "directElevation": ("elev_m", "海拔m"), "directVerticalSpeed": ("vert_speed_mps", ""), "directAirTemperature": ("temp_c", "溫度"),
     "directAvailableStamina": ("stamina_pct", "體力%"), "directPotentialStamina": ("stamina_potential_pct", "潛在體力%"), "directBodyBattery": ("body_battery", "BB"),
-    "directPerformanceCondition": ("perf_cond", "表現"), "directImpactLoadFactor": ("impact_load_factor", ""), "directRespirationRate": ("resp_brpm", "呼吸"),
+    "directPerformanceCondition": ("perf_cond", "表現"), "directImpactLoadFactor": ("impact_load_factor", "衝擊係數"), "directRespirationRate": ("resp_brpm", "呼吸"),
     "directLatitude": ("lat", ""), "directLongitude": ("lon", ""),
 }
 GLOSSARY = [
@@ -70,6 +72,10 @@ GLOSSARY = [
     ("表現狀況", "Garmin Performance Condition：相對平常 VO2max 基準的即時偏差（−20 ~ +20）"),
     ("乳酸閾值（LT）", "Garmin 估的 LT2：能維持約 1 小時的強度（心率與配速）"),
     ("細節等級", "full = 有分段、區間、天氣與逐秒資料；list = 只有清單摘要（舊活動）"),
+    ("跑步耐受度（Running Tolerance）", "Garmin 依近期跑量與身體反應估的「每週可承受的跑步衝擊負荷」，以公里等效表示；7 天滾動衝擊負荷超過它 = 短期加量過快、受傷風險升高"),
+    ("衝擊負荷（Impact Load）", "跑步距離依強度與地形加權後的等效公里（跑得快、下坡多 → 同距離負荷較高）。有單次、7 天滾動、Garmin 週（週日–週六）累計三種；逐秒的「衝擊係數」是當下的加權倍率"),
+    ("耐受度狀態", "Garmin 的狀態片語，原文附在括號：LOW_LOAD_xDAYS 低負荷（x 為片語裡的天數：1 / 7 / 14 / 28）、MEDIUM_LOAD 中等、HIGH_LOAD 高、ABOVE_TOLERANCE 超過耐受度、"
+              "ABOVE_TOLERANCE_ONE_HARD_RUN 單次高強度跑造成的超過、HIGH_LOAD_WAS_ABOVE_TOLERANCE 剛從超過降回高負荷；沒看過的片語照原文列出"),
 ]
 
 
@@ -164,6 +170,8 @@ def _fmt_metric(metric: str, v: Optional[float]) -> str:
         return fmt_pace(v)
     if metric.startswith("pred_"):
         return fmt_duration(v)
+    if metric == "run_tolerance":                     # 原始值是公尺
+        return f"{float(v) / 1000:.1f}"
     return _n(float(v), 1 if "vo2" in metric else 0)
 
 
@@ -189,11 +197,11 @@ def _reading_guide(kind: str, generated: datetime) -> list[str]:
         "> 「運動員基準」一節是我的個人區間與閾值，解讀強度請以它為準，不要用一般人口的通則。空白代表 Garmin 沒有該欄資料。",
     ]
     if kind == "session":
-        common.append("> 內容順序：基準 → 這次訓練摘要與區間 → 分段 → 逐秒表 → 主觀回饋 → 當天與前後的恢復 → 體能指標 → 近期訓練 → 個人情境。名詞解釋在最後。")
+        common.append("> 內容順序：基準 → 這次訓練摘要與區間 → 分段 → 逐秒表 → 主觀回饋 → 當天與前後的恢復 → 跑步耐受度（跑步才有）→ 體能指標 → 近期訓練 → 個人情境。名詞解釋在最後。")
     elif kind == "milestones":
-        common.append("> 內容順序：基準 → 超過 N 小時的訓練 → Garmin 標記的個人紀錄 → 各類別個人最佳前 5 名（含最快單公里分段）→ 破紀錄時間線。涵蓋資料庫裡全部活動，不限一年。")
+        common.append("> 內容順序：基準 → 超過 N 小時的訓練 → Garmin 標記的個人紀錄 → 跑步耐受度與週衝擊負荷 → 各類別個人最佳前 5 名（含最快單公里分段）→ 破紀錄時間線。涵蓋資料庫裡全部活動，不限一年。")
     else:
-        common.append("> 內容順序：基準 → 總覽 → 每月 / 每週量 → 各項目 → 體能指標趨勢 → 恢復月平均 → 體重 → 賽事 → 傷病 → 個人情境 → 全部活動清單。名詞解釋在最後。")
+        common.append("> 內容順序：基準 → 總覽 → 每月 / 每週量 → 各項目（跑步之後接跑步耐受度）→ 體能指標趨勢 → 恢復月平均 → 體重 → 賽事 → 傷病 → 個人情境 → 全部活動清單。名詞解釋在最後。")
     return common
 
 
@@ -288,7 +296,7 @@ def _recovery_rows(recs: list[DailyRecovery], mark: Optional[date] = None) -> li
 def _metric_trend_lines(store: Store, start: date, end: date, max_points: int = 12) -> list[str]:
     """每個指標一行：每月最後一個值，最多 max_points 點。"""
     lines = []
-    for m in METRIC_ORDER + [x for x in store.metric_names() if x not in METRIC_ORDER]:
+    for m in METRIC_ORDER + [x for x in store.metric_names() if x not in METRIC_ORDER and x not in METRIC_HIDDEN]:
         series = store.metric_series(m, start, end)
         if not series:
             continue
@@ -353,7 +361,7 @@ def downsample(samples: list[dict[str, Any]], step_s: int, sport: Optional[str])
     spec = [("dist_m", "km"), ("speed_mps", "配速/速度"), ("gap_mps", "GAP"), ("hr_bpm", "HR"), ("power_w", "功率W"),
             ("cadence_spm", "步頻"), ("cadence_rpm", "迴轉"), ("stride_cm", "步幅cm"), ("gct_ms", "觸地ms"), ("vert_osc_cm", "垂振cm"), ("vert_ratio_pct", "垂比%"),
             ("elev_m", "海拔m"), ("temp_c", "溫度"), ("stamina_pct", "體力%"), ("stamina_potential_pct", "潛在%"), ("body_battery", "BB"),
-            ("perf_cond", "表現"), ("resp_brpm", "呼吸")]
+            ("perf_cond", "表現"), ("resp_brpm", "呼吸"), ("impact_load_factor", "衝擊係數")]
     present = [(k, h) for k, h in spec if any(k in b for b in buckets.values())]
     if is_swim(sport) or is_ride(sport):
         present = [(k, h) for k, h in present if k != "gap_mps"]
@@ -372,10 +380,186 @@ def downsample(samples: list[dict[str, Any]], step_s: int, sport: Optional[str])
                 row.append(speed_text(sport, statistics.mean(vals)))
             elif k in ("hr_bpm", "power_w", "cadence_spm", "cadence_rpm", "gct_ms", "stamina_pct", "stamina_potential_pct", "body_battery", "perf_cond", "elev_m"):
                 row.append(str(int(round(statistics.mean(vals)))))
+            elif k == "impact_load_factor":
+                row.append(f"{statistics.mean(vals):.2f}")
             else:
                 row.append(f"{statistics.mean(vals):.1f}")
         rows.append(row)
     return headers, rows
+
+
+# ---------------------------------------------------------------- 跑步耐受度（Running Tolerance）
+TOLERANCE_PHRASES = {"ABOVE_TOLERANCE": "超過耐受度", "ABOVE_TOLERANCE_ONE_HARD_RUN": "超過耐受度（單次高強度跑）", "HIGH_LOAD_WAS_ABOVE_TOLERANCE": "高負荷（剛從超過耐受度降下來）",
+                     "HIGH_LOAD": "高負荷", "MEDIUM_LOAD": "中等負荷", "LOW_LOAD": "低負荷", "NO_DATA": "無資料"}
+TOLERANCE_INTRO = ("Garmin 跑步耐受度：依近期跑量估的「每週可承受的跑步衝擊負荷」（公里等效）。衝擊負荷 = 跑步距離依強度、地形加權；"
+                   "7 天滾動負荷超過耐受度表示短期加量過快。本節單位全部是 km（Garmin 原始值為公尺）。")
+
+
+def tolerance_phrase(p: Optional[str], with_raw: bool = True) -> str:
+    """Garmin 狀態片語 → 中文（預設附原文）；沒看過的片語照原文。"""
+    if not p:
+        return ""
+    m = re.fullmatch(r"LOW_LOAD_(\d+)DAYS?", p)
+    zh = f"低負荷（{m.group(1)} 天）" if m else TOLERANCE_PHRASES.get(p)
+    if not zh:
+        return p
+    return f"{zh}（{p}）" if with_raw else zh
+
+
+def _km(v: Any, nd: int = 1) -> str:
+    return "" if v in (None, "") else f"{float(v) / 1000:.{nd}f}"
+
+
+def _kmu(v: Any) -> Optional[str]:
+    return None if v in (None, "") else f"{_km(v)} km"
+
+
+def _ratio(load: Any, tol: Any) -> str:
+    return f"{float(load) / float(tol) * 100:.0f}%" if load not in (None, "") and tol else ""
+
+
+def tolerance_weeks(store: Store, start: date, end: date) -> list[dict[str, Any]]:
+    """Garmin 週（通常日–六）的累計衝擊負荷 / 跑步距離 / 耐受度，一週一筆，取與 [start, end] 有交集的週。
+    週起日以星期眾數正規化（Garmin 偶爾給週一起的 6 天週、舊資料可能有查詢範圍切出來的起日），原始起日放 from，不同就 clipped=True。
+    進行中的週 Garmin 一天一筆快照（calendarDate = 抓取日），同一週只留最新那筆：partial=True、through=資料到哪天。"""
+    rows = []
+    for r in store.metric_series("run_tolerance", start - timedelta(days=6), end + timedelta(days=6)):
+        ws = r.get("start") or str(r.get("week") or "")[:10]
+        if len(ws) == 10:
+            rows.append((date.fromisoformat(ws), r))
+    if not rows:
+        return []
+    mode = Counter(d.weekday() for d, _ in rows).most_common(1)[0][0]
+    by_week: dict[date, dict[str, Any]] = {}
+    for d, r in rows:
+        norm = d - timedelta(days=(d.weekday() - mode) % 7)
+        cur = by_week.get(norm)
+        if cur is None or r["date"] > cur["through"]:
+            by_week[norm] = {"start": norm.isoformat(), "from": d.isoformat(), "end": (norm + timedelta(days=6)).isoformat(), "through": r["date"],
+                             "tolerance": r.get("value"), "impact_load": r.get("impact_load"), "distance_m": r.get("distance_m")}
+    out = []
+    for norm in sorted(by_week):
+        w = by_week[norm]
+        w["partial"] = w["through"] < w["end"]
+        w["clipped"] = w["from"] != w["start"]
+        if norm <= end and norm + timedelta(days=6) >= start:
+            out.append(w)
+    return out
+
+
+def tolerance_days(store: Store, start: date, end: date) -> list[dict[str, Any]]:
+    """每天的 7 天滾動衝擊負荷 / 跑步距離 / 當時耐受度 / Garmin 狀態片語。"""
+    return [{"date": r["date"], "load": r.get("value"), "tolerance": r.get("tolerance"), "distance_m": r.get("distance_m"), "phrase": r.get("phrase")}
+            for r in store.metric_series("run_impact_load_7d", start, end)]
+
+
+def _over(load: Any, tol: Any) -> bool:
+    return load not in (None, "") and bool(tol) and float(load) > float(tol)
+
+
+def _tolerance_week_table(weeks: list[dict[str, Any]]) -> list[str]:
+    rows = []
+    for w in weeks:
+        note = (["超過耐受度"] if _over(w["impact_load"], w["tolerance"]) else []) + ([f"進行中（資料到 {w['through']}）"] if w["partial"] else []) \
+            + ([f"資料從 {w['from']} 起（不足整週）"] if w["clipped"] else [])
+        rows.append([f"{w['start']} ~ {w['end']}", _km(w["impact_load"]), _km(w["distance_m"]), _km(w["tolerance"]), _ratio(w["impact_load"], w["tolerance"]), "、".join(note)])
+    return _table(["週（日–六）", "衝擊負荷 km", "跑步距離 km", "耐受度 km", "負荷/耐受度", "備註"], rows)
+
+
+def _tolerance_day_table(days: list[dict[str, Any]], mark: Optional[date] = None) -> list[str]:
+    rows = [[d["date"] + ("（訓練日）" if mark and d["date"] == mark.isoformat() else ""), _km(d["load"]), _km(d["distance_m"]), _km(d["tolerance"]),
+             _ratio(d["load"], d["tolerance"]), tolerance_phrase(d["phrase"])] for d in days]
+    return _table(["日期", "7 天衝擊負荷 km", "7 天跑步距離 km", "耐受度 km", "負荷/耐受度", "Garmin 狀態"], rows)
+
+
+def _tolerance_day_line(d: dict[str, Any]) -> Optional[str]:
+    return _join([("衝擊負荷", _kmu(d["load"])), ("耐受度", _kmu(d["tolerance"])), ("負荷/耐受度", _ratio(d["load"], d["tolerance"])), ("Garmin 狀態", tolerance_phrase(d["phrase"]))])
+
+
+def tolerance_session_section(store: Store, s: TrainingSession, summ: dict[str, Any], day: date) -> list[str]:
+    """單次跑步報告的段落：本次衝擊負荷、當天與隔天的 7 天滾動、該週累計、近 14 天每日表、近 12 週表。"""
+    L = ["## 跑步耐受度（Running Tolerance）", "", TOLERANCE_INTRO, ""]
+    weeks = tolerance_weeks(store, day - timedelta(weeks=11), day)
+    days = tolerance_days(store, day - timedelta(days=13), day + timedelta(days=1))
+    il = s.impact_load if s.impact_load is not None else summ.get("impactLoad")
+    if not weeks and not days:
+        return L + _kv([("本次衝擊負荷", _kmu(il))]) + ["", "（沒有跑步耐受度的歷史資料：手錶需支援 Running Tolerance；`sync tolerance` 或 `sync history` 可補）"]
+    today = next((d for d in days if d["date"] == day.isoformat()), None)
+    nxt = next((d for d in days if d["date"] == (day + timedelta(days=1)).isoformat()), None)
+    wk = next((w for w in weeks if w["start"] <= day.isoformat() <= w["end"]), None)
+    L += _kv([
+        ("本次衝擊負荷", f"{_km(il)} km（距離 {s.distance_m / 1000:.2f} km，係數 {float(il) / s.distance_m:.2f}）" if il and s.distance_m else _kmu(il)),
+        (f"訓練當天（{day}）7 天滾動", _tolerance_day_line(today) if today else None),
+        (f"隔天（{day + timedelta(days=1)}）7 天滾動", _tolerance_day_line(nxt) if nxt else None),
+        (f"該週累計（Garmin 週 {wk['start']} ~ {wk['end']}" + (f"，進行中，資料到 {wk['through']}" if wk["partial"] else "，整週")
+         + (f"，資料從 {wk['from']} 起" if wk["clipped"] else "") + "）",
+         _join([("衝擊負荷", _kmu(wk["impact_load"])), ("跑步距離", _kmu(wk["distance_m"])), ("耐受度", _kmu(wk["tolerance"])), ("負荷/耐受度", _ratio(wk["impact_load"], wk["tolerance"])),
+                ("", "超過耐受度" if _over(wk["impact_load"], wk["tolerance"]) else None)]) if wk else None),
+    ])
+    if days:
+        L += ["", "### 近 14 天每日（7 天滾動衝擊負荷；訓練日另標）", ""] + _tolerance_day_table(days, day)
+    if weeks:
+        L += ["", "### 近 12 週（Garmin 週，週日起算）", ""] + _tolerance_week_table(weeks)
+    return L
+
+
+def tolerance_year_section(store: Store, start: date, end: date, months: list[str]) -> list[str]:
+    """年度總結的段落：耐受度期初期末 / 最高最低、完整週與超過耐受度的週、每日狀態分佈、每月統計、每週表。沒資料回空。"""
+    weeks = tolerance_weeks(store, start, end)
+    days = tolerance_days(store, start, end)
+    if not weeks and not days:
+        return []
+    L = ["## 跑步耐受度（Running Tolerance）", "", TOLERANCE_INTRO, ""]
+    full = [w for w in weeks if not w["partial"] and not w["clipped"] and w["impact_load"] is not None]
+    tol = [w for w in weeks if w["tolerance"]]
+    over = [w for w in full if _over(w["impact_load"], w["tolerance"])]
+    if tol:
+        hi, lo = max(tol, key=lambda w: w["tolerance"]), min(tol, key=lambda w: w["tolerance"])
+        top = max(full, key=lambda w: w["impact_load"]) if full else None
+        L += _kv([
+            ("耐受度（km/週）", f"期初 {_km(tol[0]['tolerance'])} → 期末 {_km(tol[-1]['tolerance'])}；最高 {_km(hi['tolerance'])}（{hi['start']} 起那週）、最低 {_km(lo['tolerance'])}（{lo['start']} 起那週）"),
+            ("完整週", f"{len(full)} 週，其中 {len(over)} 週衝擊負荷超過耐受度" + (f"：{'、'.join(w['start'] + ' 起' for w in over)}" if over else "") if full else None),
+            ("每週平均（完整週）", f"衝擊負荷 {_km(_mean([w['impact_load'] for w in full], 0))} km、跑步距離 {_km(_mean([w['distance_m'] for w in full], 0))} km；"
+                                f"最高一週 {_km(top['impact_load'])} km（{top['start']} 起）" if top else None),
+        ])
+    if days:
+        cnt = Counter(d["phrase"] or "" for d in days)
+        L += ["", f"每日 Garmin 狀態分佈（{len(days)} 天）：" + "、".join(f"{tolerance_phrase(p) or '無片語'} {n} 天" for p, n in cnt.most_common())]
+        by_m: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for d in days:
+            by_m[d["date"][:7]].append(d)
+        rows = []
+        for mo in months:
+            xs = by_m.get(mo)
+            if not xs:
+                continue
+            loads = [x["load"] for x in xs if x["load"] is not None]
+            c = Counter(x["phrase"] for x in xs if x["phrase"])
+            rows.append([mo, len(xs), _km(_mean(loads, 0)) if loads else "", _km(max(loads)) if loads else "", _km(xs[-1]["tolerance"]),
+                         sum(1 for x in xs if _over(x["load"], x["tolerance"])), "、".join(f"{tolerance_phrase(p, with_raw=False)} {n}" for p, n in c.most_common())])
+        L += ["", "### 每月（由每日 7 天滾動負荷統計）", ""]
+        L += _table(["月", "有資料天數", "平均 7 天衝擊負荷 km", "最高 7 天衝擊負荷 km", "月底耐受度 km", "超過耐受度天數", "狀態天數"], rows)
+    if weeks:
+        L += ["", "### 每週（Garmin 週，週日起算）", ""] + _tolerance_week_table(weeks)
+    return L
+
+
+def tolerance_milestones_section(store: Store, end: date, n: int = 5) -> list[str]:
+    """標誌性紀錄的段落：最高週衝擊負荷前 n（完整週）、耐受度最高點與最新值。沒資料回空。"""
+    weeks = [w for w in tolerance_weeks(store, date(1970, 1, 1), end) if not w["partial"] and not w["clipped"] and w["impact_load"]]
+    if not weeks:
+        return []
+    L = ["## 跑步耐受度與週衝擊負荷", "", TOLERANCE_INTRO, ""]
+    top = sorted(weeks, key=lambda w: -w["impact_load"])[:n]
+    L += [f"#### 最高週衝擊負荷前 {len(top)}（完整的 Garmin 週）", ""]
+    L += _table(["名次", "週（日–六）", "衝擊負荷 km", "跑步距離 km", "耐受度 km", "負荷/耐受度"],
+                [[i + 1, f"{w['start']} ~ {w['end']}", _km(w["impact_load"]), _km(w["distance_m"]), _km(w["tolerance"]), _ratio(w["impact_load"], w["tolerance"])] for i, w in enumerate(top)])
+    tol = [w for w in weeks if w["tolerance"]]
+    if tol:
+        hi = max(tol, key=lambda w: w["tolerance"])
+        L += ["", f"耐受度最高點 {_km(hi['tolerance'])} km/週（{hi['start']} 起那週）；最新完整週 {_km(tol[-1]['tolerance'])} km/週（{tol[-1]['start']} 起那週）。"
+                  f"超過耐受度的週共 {sum(1 for w in weeks if _over(w['impact_load'], w['tolerance']))} 週。單次最高衝擊負荷見「個人最佳 → 跑步」。"]
+    return L
 
 
 # ---------------------------------------------------------------- 單次訓練報告
@@ -451,7 +635,9 @@ def session_report(store: Store, activity_id: Optional[int] = None, step_s: Opti
         ("體力（開始潛在 → 結束潛在；最低可用）", f"{_n(summ.get('beginPotentialStamina'), 0)}% → {_n(summ.get('endPotentialStamina'), 0)}%；{_n(summ.get('minAvailableStamina'), 0)}%"
          if summ.get("beginPotentialStamina") is not None else None),
         ("Body Battery 變化", _n(summ.get("differenceBodyBattery"), 0) if summ.get("differenceBodyBattery") is not None else None),
-        ("衝擊負荷（Impact Load）/ 步數", f"{_n(summ.get('impactLoad'), 0)} / {_n(summ.get('steps'), 0)}" if summ.get("impactLoad") or summ.get("steps") else None),
+        ("衝擊負荷（Impact Load）", f"{_km(s.impact_load if s.impact_load is not None else summ.get('impactLoad'))} km（詳見「跑步耐受度」）"
+         if (s.impact_load or summ.get("impactLoad")) else None),
+        ("步數", _n(summ.get("steps"), 0) if summ.get("steps") else None),
         ("中 / 高強度分鐘", f"{_n(summ.get('moderateIntensityMinutes'), 0)} / {_n(summ.get('vigorousIntensityMinutes'), 0)}"
          if summ.get("moderateIntensityMinutes") is not None else None),
         ("手錶上的自評（感受 / 費力度 1–10）", f"{s.garmin_feeling or '-'} / {_n(s.garmin_perceived_effort)}" if s.garmin_feeling or s.garmin_perceived_effort else None),
@@ -534,6 +720,10 @@ def session_report(store: Store, activity_id: Optional[int] = None, step_s: Opti
     if trend:
         L += ["", "### 前 6 天到隔天的恢復趨勢", ""]
         L += _recovery_rows(trend, day)
+
+    # 跑步耐受度（跑步才有）
+    if run:
+        L += [""] + tolerance_session_section(store, s, summ, day)
 
     # 體能指標趨勢
     L += ["", "## 體能指標（一年內每月最後一個值）", ""]
@@ -649,17 +839,19 @@ def _run_section(runs: list[TrainingSession], months: list[str]) -> list[str]:
     for m in months:
         xs = by_m.get(m, [])
         if not xs:
-            rows.append([m, 0, "", "", "", "", "", "", ""]); continue
+            rows.append([m, 0, "", "", "", "", "", "", "", ""]); continue
         km = sum((a.distance_m or 0) for a in xs) / 1000
+        il = [a.impact_load for a in xs if a.impact_load]
         hr = _mean([a.avg_hr for a in xs if a.avg_hr and (a.duration_s or 0) >= 1200], 0)
         pace = _mean([a.avg_pace_s_per_km for a in xs if a.avg_pace_s_per_km and (a.duration_s or 0) >= 1200], 0)
         eff = _mean([a.avg_speed_mps * 60 / a.avg_hr for a in xs if a.avg_hr and a.avg_speed_mps and (a.duration_s or 0) >= 1200], 2)
         dec = _mean([a.pa_hr_decoupling_pct for a in xs if a.pa_hr_decoupling_pct is not None], 1)
         longest = max(xs, key=lambda a: a.distance_m or 0)
-        rows.append([m, len(xs), f"{km:.1f}", f"{sum((a.duration_s or 0) for a in xs) / 3600:.1f}", fmt_pace(pace) if pace else "", _n(hr), _n(eff, 2), _n(dec),
+        rows.append([m, len(xs), f"{km:.1f}", _km(sum(il)) if il else "", f"{sum((a.duration_s or 0) for a in xs) / 3600:.1f}", fmt_pace(pace) if pace else "", _n(hr), _n(eff, 2), _n(dec),
                      f"{(longest.distance_m or 0) / 1000:.1f}"])
-    L += _table(["月", "次數", "km", "小時", "平均配速(≥20分)", "平均HR(≥20分)", "有氧效率 m/min/bpm", "平均Pa:Hr%", "最長km"], rows)
-    L += ["", "有氧效率 = 平均速度(m/min) ÷ 平均心率；同心率下數字越高代表效率越好（受氣溫、地形影響，請對照月份與溫度）。", ""]
+    L += _table(["月", "次數", "km", "衝擊負荷km", "小時", "平均配速(≥20分)", "平均HR(≥20分)", "有氧效率 m/min/bpm", "平均Pa:Hr%", "最長km"], rows)
+    L += ["", "有氧效率 = 平均速度(m/min) ÷ 平均心率；同心率下數字越高代表效率越好（受氣溫、地形影響，請對照月份與溫度）。"
+          "衝擊負荷只有抓了細節（full）的跑步才有，是該月有細節跑步的合計。", ""]
     L += ["個人最佳（一年內）：", ""]
     L += _kv([
         ("最長距離", _act_line(_best(runs, lambda a: a.distance_m))),
@@ -667,6 +859,8 @@ def _run_section(runs: list[TrainingSession], months: list[str]) -> list[str]:
         ("≥10 km 最快平均配速", _act_line(_best(runs, lambda a: -a.avg_pace_s_per_km if a.avg_pace_s_per_km else None, lambda a: (a.distance_m or 0) >= 10000))),
         ("≥21 km 最快平均配速", _act_line(_best(runs, lambda a: -a.avg_pace_s_per_km if a.avg_pace_s_per_km else None, lambda a: (a.distance_m or 0) >= 21000))),
         ("最高訓練負荷", _act_line(_best(runs, lambda a: a.training_load), )),
+        ("最高單次衝擊負荷", _act_line(_best(runs, lambda a: a.impact_load, lambda a: (a.impact_load or 0) > 0), f"衝擊負荷 {_km(_best(runs, lambda a: a.impact_load, lambda a: (a.impact_load or 0) > 0).impact_load)} km")
+         if any(a.impact_load for a in runs) else None),
         ("最大爬升", _act_line(_best(runs, lambda a: a.elevation_gain_m, lambda a: (a.elevation_gain_m or 0) > 0), )),
     ])
     prs = [a for a in runs if a.is_pr]
@@ -814,6 +1008,9 @@ def year_report(store: Store, end: Optional[date] = None, days: Optional[int] = 
     L += ["", "## 每月訓練量", ""] + _monthly_rows(acts, months)
     L += ["", "## 每週訓練量", ""] + _weekly_table(acts, start, end)
     L += [""] + _run_section([a for a in acts if _sport_group(a.sport) == "run"], months)
+    tol = tolerance_year_section(store, start, end, months)
+    if tol:
+        L += [""] + tol
     L += [""] + _ride_section([a for a in acts if _sport_group(a.sport) == "ride"], months)
     L += [""] + _swim_section([a for a in acts if _sport_group(a.sport) == "swim"], months)
     others = [a for a in acts if _sport_group(a.sport) in ("strength", "other") and a.sport != "multi_sport"]
@@ -922,6 +1119,7 @@ def pb_categories() -> list[dict[str, Any]]:
     add("跑步", "最長時間", lambda a: is_run(a.sport) and _dur(a) > 0, _dur, lambda a: fmt_duration(a.duration_s))
     add("跑步", "最大爬升", lambda a: is_run(a.sport) and (a.elevation_gain_m or 0) > 0, lambda a: a.elevation_gain_m, lambda a: f"{a.elevation_gain_m:.0f} m")
     add("跑步", "最高訓練負荷", lambda a: is_run(a.sport) and (a.training_load or 0) > 0, lambda a: a.training_load, lambda a: f"{a.training_load:.0f}")
+    add("跑步", "最高單次衝擊負荷", lambda a: is_run(a.sport) and (a.impact_load or 0) > 0, lambda a: a.impact_load, lambda a: f"{a.impact_load / 1000:.1f} km")
     add("跑步", "≥20 分最高平均功率", lambda a: is_run(a.sport) and _dur(a) >= 1200 and (a.avg_power or 0) > 0, lambda a: a.avg_power, lambda a: f"{a.avg_power:.0f} W")
     add("騎車", "最長距離", lambda a: is_ride(a.sport) and _dist(a) > 0, _dist, lambda a: f"{_dist(a) / 1000:.1f} km")
     add("騎車", "最長時間", lambda a: is_ride(a.sport) and _dur(a) > 0, _dur, lambda a: fmt_duration(a.duration_s))
@@ -996,6 +1194,9 @@ def milestones_report(store: Store, now: Optional[datetime] = None, long_hours: 
     L += ["", f"## Garmin 標記的個人紀錄（{len(prs)} 筆）", "",
           "Garmin 在活動上傳時依自己的規則（最快 1 km / 5 km / 10 km、最長距離等）標記的 PR；這裡列出被標記的活動，Garmin 沒說是哪一項。", ""]
     L += _table(ACT_COLS, [_act_cells(a) for a in prs]) if prs else ["（沒有）"]
+    tol = tolerance_milestones_section(store, now.date())
+    if tol:
+        L += [""] + tol
 
     L += ["", f"## 個人最佳（各類別前 {PB_TOP_N} 名）", "", "同成績以較早達成的排前面。跑步配速類別以整筆活動的平均配速計，門檻為活動距離。", ""]
     for group in ("跑步", "騎車", "游泳", "多項"):
@@ -1034,7 +1235,7 @@ def milestones_report(store: Store, now: Optional[datetime] = None, long_hours: 
 # ---------------------------------------------------------------- 寫檔
 ACTIVITY_CSV_FIELDS = ["activity_id", "start_time", "sport", "name", "distance_m", "duration_s", "moving_s", "avg_speed_mps", "avg_pace_s_per_km", "avg_gap_pace_s_per_km",
                        "avg_hr", "max_hr", "hr_drift_pct", "pa_hr_decoupling_pct", "pw_hr_decoupling_pct", "avg_power", "max_power", "normalized_power", "tss", "intensity_factor",
-                       "avg_cadence", "avg_stride_len_m", "avg_gct_ms", "avg_vertical_osc_cm", "avg_vertical_ratio", "aerobic_te", "anaerobic_te", "te_label", "training_load", "vo2max",
+                       "avg_cadence", "avg_stride_len_m", "avg_gct_ms", "avg_vertical_osc_cm", "avg_vertical_ratio", "aerobic_te", "anaerobic_te", "te_label", "training_load", "impact_load", "vo2max",
                        "calories", "temp_c", "apparent_temp_c", "humidity_pct", "wind_kph", "aqi_us", "pm25", "elevation_gain_m", "elevation_loss_m", "garmin_feeling",
                        "garmin_perceived_effort", "is_pr", "hr_zone_s", "power_zone_s"]
 
@@ -1045,7 +1246,9 @@ README_TEXT = """# Garmin 訓練報告
 - `latest_session.md`：最近一次訓練的完整報告（同名 .csv 是 Garmin 回傳的全部逐秒樣本）。
 - `sessions/日期_時間_項目_id.md`：每一次訓練各一份，同步到新訓練時自動新增。
 - `year_summary.md`：過去一年的訓練總結（同名 _activities.csv 是全部活動的欄位清單），有新訓練或超過一天會自動更新。
-- `milestones.md`：標誌性訓練紀錄（全部資料）：超過 2 小時的訓練、Garmin 標記的 PR、各類別個人最佳前 5 名、破紀錄時間線。
+- `milestones.md`：標誌性訓練紀錄（全部資料）：超過 2 小時的訓練、Garmin 標記的 PR、跑步耐受度與週衝擊負荷、各類別個人最佳前 5 名、破紀錄時間線。
+
+跑步報告與年度總結都有「跑步耐受度（Running Tolerance）」一節：單次衝擊負荷、每天的 7 天滾動負荷與 Garmin 狀態、每週（週日–週六）累計與耐受度。
 
 建議用法：問單次訓練丟 `latest_session.md`；問趨勢、課表、年度回顧丟 `year_summary.md`；問 PB、長距離經驗、比賽目標設定丟 `milestones.md`。
 """
@@ -1158,14 +1361,14 @@ def after_sync(store: Store, new_ids: Iterable[int], out_dir: Optional[Path] = N
     return out
 
 
-def backfill(store: Store, days: int = 90, out_dir: Optional[Path] = None, limit: Optional[int] = None) -> list[dict[str, Any]]:
-    """替最近 N 天內有細節、還沒有報告檔的活動補寫報告（新到舊）。"""
+def backfill(store: Store, days: int = 90, out_dir: Optional[Path] = None, limit: Optional[int] = None, force: bool = False) -> list[dict[str, Any]]:
+    """替最近 N 天內有細節、還沒有報告檔的活動補寫報告（新到舊）；force=True 已有檔也重寫（報告格式更新後用）。"""
     d = _ensure_dir(out_dir)
     end = date.today()
     acts = [a for a in reversed(store.activities_between(end - timedelta(days=days), end)) if "activity" in a.sources]
     done = []
     for a in acts:
-        if (d / "sessions" / f"{session_filename(a)}.md").exists():
+        if not force and (d / "sessions" / f"{session_filename(a)}.md").exists():
             continue
         done.append(write_session_report(store, a.activity_id, d))
         if limit and len(done) >= limit:

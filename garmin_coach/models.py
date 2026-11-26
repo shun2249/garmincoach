@@ -155,6 +155,7 @@ class TrainingSession(BaseModel):
     te_label: Optional[str] = None
     training_load: Optional[float] = None
     vo2max: Optional[float] = None
+    impact_load: Optional[float] = None           # Garmin 衝擊負荷（公尺等效；跑步耐受度用，summaryDTO.impactLoad）
 
     # --- 外部環境 ---
     temp_c: Optional[float] = None

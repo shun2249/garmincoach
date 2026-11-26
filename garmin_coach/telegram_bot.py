@@ -386,6 +386,8 @@ class CoachService:
         S.sync_activities(client, store, end - timedelta(days=days - 1), end, collect=new_ids)
         if new_ids:
             S.sync_daily(client, store, end - timedelta(days=1), end)
+            if S.has_new_runs(store, new_ids):              # 跑完步：順手更新跑步耐受度（2 次呼叫），報告才含這次
+                S.sync_running_tolerance(client, store)
             self.last_sync = time.time()
         rep = self._reports(store, new_ids) if (new_ids or R.summary_stale()) else None
         return {"new": new_ids, "reports": (rep or {}).get("sessions", []), "summary": (rep or {}).get("summary")}

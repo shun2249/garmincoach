@@ -16,6 +16,28 @@ from garmin_coach.store import Store
 out = Path(tempfile.mkdtemp(prefix="garmin_coach_reports_"))
 
 with Store(DB) as store:
+    # ---- 跑步耐受度：先塞合成的週累計 / 每日 7 天滾動指標（蓋掉同日期的真實值），之後每份報告都要看得到
+    runs = [a for a in store.recent_activities(400) if R.is_run(a.sport) and "activity" in a.sources]
+    assert runs, "測試資料要有有細節的跑步"
+    ra = runs[0]; rd = ra.start_time.date()
+    ws = rd - timedelta(days=(rd.weekday() + 1) % 7)                      # Garmin 週從週日起
+    trows = []
+    for k in range(1, 4):                                                   # 前 3 週完整（第 2 週超過耐受度）
+        s0 = ws - timedelta(weeks=k); e0 = s0 + timedelta(days=6)
+        trows.append((e0.isoformat(), "run_tolerance", 30000 + k * 100, {"impact_load": 34000 if k == 2 else 25000 + k * 1000, "distance_m": 24000,
+                                                                          "week": f"{s0}~{e0}", "start": s0.isoformat(), "end": e0.isoformat()}))
+    junk = ws - timedelta(days=24)                                          # 起日不是週日（週四起）的週：併進它所屬的週日週、加註「資料從 X 起」
+    trows.append(((ws - timedelta(days=22)).isoformat(), "run_tolerance", 30000, {"impact_load": 1000, "distance_m": 1000, "week": f"{junk}~{ws - timedelta(days=22)}",
+                                                                                 "start": junk.isoformat(), "end": (ws - timedelta(days=22)).isoformat()}))
+    for off in (1, 2):                                                      # 進行中的週：兩筆快照，報告只能留最新那筆
+        d0 = ws + timedelta(days=off)
+        trows.append((d0.isoformat(), "run_tolerance", 31000, {"impact_load": 5000 * off, "distance_m": 4800 * off, "week": f"{ws}~{d0}"}))   # 舊格式沒有 start/end
+    for i in range(-13, 2):
+        d0 = rd + timedelta(days=i)
+        trows.append((d0.isoformat(), "run_impact_load_7d", 20000 + i * 1000, {"tolerance": 31000, "distance_m": 19000 + i * 1000,
+                                                                            "phrase": "ABOVE_TOLERANCE" if i == 0 else "LOW_LOAD_7DAYS" if i < -5 else "MEDIUM_LOAD"}))
+    store.upsert_metrics(trows)
+
     # ---- 單次訓練報告（最近一次）
     r = R.write_session_report(store, None, out)
     md = Path(r["md"]).read_text(encoding="utf-8")
@@ -38,15 +60,60 @@ with Store(DB) as store:
     r2 = R.write_session_report(store, older.activity_id, out, with_csv=False)
     assert r2["csv"] is None and r2["activity_id"] == older.activity_id and (out / "latest_session.md").stat().st_mtime == before
 
-    # ---- 逐秒：Garmin directRunCadence 是單腳值 → 有 directDoubleCadence 用它，沒有就 ×2
+    # ---- 跑步耐受度段落（跑步報告）：本次衝擊負荷、當天 7 天滾動、該週累計、14 天表、12 週表；一週只一筆、舊快照被最新的蓋掉
+    r3 = R.write_session_report(store, ra.activity_id, out, with_csv=False)
+    md3 = Path(r3["md"]).read_text(encoding="utf-8")
+    for h in ("## 跑步耐受度（Running Tolerance）", "### 近 14 天每日", "### 近 12 週（Garmin 週，週日起算）", f"{rd}（訓練日）",
+              f"- 訓練當天（{rd}）7 天滾動：衝擊負荷 20.0 km，耐受度 31.0 km，負荷/耐受度 65%，Garmin 狀態 超過耐受度（ABOVE_TOLERANCE）",
+              "低負荷（7 天）（LOW_LOAD_7DAYS）", "中等負荷（MEDIUM_LOAD）", "| 超過耐受度 |", f"該週累計（Garmin 週 {ws} ~ {ws + timedelta(days=6)}", "跑步耐受度（Running Tolerance）**：Garmin"):
+        assert h in md3, h
+    weeks = R.tolerance_weeks(store, rd - timedelta(weeks=11), rd)
+    assert len({w["start"] for w in weeks}) == len(weeks) and weeks == sorted(weeks, key=lambda w: w["start"]), "一週只能一筆、由舊到新"
+    assert all(date.fromisoformat(w["start"]).weekday() == 6 for w in weeks) and junk.isoformat() not in {w["start"] for w in weeks}, "起日一律正規化成週日"
+    cl = next(w for w in weeks if w["start"] == (ws - timedelta(days=28)).isoformat())
+    assert cl["clipped"] and cl["from"] == junk.isoformat() and not cl["partial"] and f"資料從 {junk} 起（不足整週）" in md3
+    assert not any(w["clipped"] for w in weeks if w["start"] != cl["start"])
+    wk = next(w for w in weeks if w["start"] == ws.isoformat())
+    assert wk["end"] == (ws + timedelta(days=6)).isoformat() and wk["through"] >= (ws + timedelta(days=2)).isoformat() and wk["partial"] == (wk["through"] < wk["end"])
+    full = next(w for w in weeks if w["start"] == (ws - timedelta(weeks=2)).isoformat())
+    assert full["impact_load"] == 34000 and full["tolerance"] == 30200 and not full["partial"] and full["through"] == full["end"]
+    days = R.tolerance_days(store, rd - timedelta(days=13), rd + timedelta(days=1))
+    assert len(days) == 15 and days[-2]["phrase"] == "ABOVE_TOLERANCE" and days[0]["load"] == 7000
+    if ra.impact_load:
+        assert f"- 本次衝擊負荷：{ra.impact_load / 1000:.1f} km（距離" in md3 and f"- 衝擊負荷（Impact Load）：{ra.impact_load / 1000:.1f} km" in md3
+    rides = [a for a in store.recent_activities(400) if not R.is_run(a.sport) and "activity" in a.sources]
+    if rides:
+        assert "## 跑步耐受度" not in R.session_report(store, rides[0].activity_id)[0], "非跑步沒有耐受度段落"
+    assert R.tolerance_phrase("LOW_LOAD_1DAYS") == "低負荷（1 天）（LOW_LOAD_1DAYS）" and R.tolerance_phrase("MEDIUM_LOAD", with_raw=False) == "中等負荷"
+    assert R.tolerance_phrase("SOMETHING_NEW") == "SOMETHING_NEW" and R.tolerance_phrase(None) == "" and R._fmt_metric("run_tolerance", 31674) == "31.7"
+    assert R.tolerance_phrase("LOW_LOAD_28DAYS", with_raw=False) == "低負荷（28 天）" and R.tolerance_phrase("HIGH_LOAD_WAS_ABOVE_TOLERANCE", with_raw=False).startswith("高負荷")
+    assert R._ratio(32370, 31674) == "102%" and R._ratio(None, 31674) == "" and R._km(5030) == "5.0" and R._kmu(None) is None
+    from garmin_coach.normalize import normalize_activity, normalize_history
+    assert normalize_activity({"activityId": 1, "activityType": {"typeKey": "running"}}, {"activity": {"summaryDTO": {"impactLoad": 5030.0}}}).impact_load == 5030
+    hrows = normalize_history({"running_tolerance": [{"calendarDate": "2026-10-17", "totalImpactLoad": 900, "totalDistance": 900.0, "tolerance": 33000, "startOfWeek": "2026-10-14", "endOfWeek": "2026-10-17"},   # 最早且週三起：範圍切出來的 → 丟
+                                                     {"calendarDate": "2026-10-24", "totalImpactLoad": 14370, "totalDistance": 14297.0, "tolerance": 33007, "startOfWeek": "2026-10-18", "endOfWeek": "2026-10-24"},
+                                                     {"calendarDate": "2026-10-28", "totalImpactLoad": 3580, "totalDistance": 3567.0, "tolerance": 32564, "startOfWeek": "2026-10-25", "endOfWeek": "2026-10-28"}],   # 進行中
+                               "running_tolerance_daily": [{"calendarDate": "2026-10-24", "acuteImpactLoad": 32370, "acuteDistance": 32761, "acuteTolerance": 31674, "runningToleranceFeedBackPhrase": "ABOVE_TOLERANCE"},
+                                                           {"calendarDate": "2026-10-25"}]})
+    assert hrows == [("2026-10-24", "run_tolerance", 33007.0, {"impact_load": 14370, "distance_m": 14297.0, "week": "2026-10-18~2026-10-24", "start": "2026-10-18", "end": "2026-10-24"}),
+                     ("2026-10-28", "run_tolerance", 32564.0, {"impact_load": 3580, "distance_m": 3567.0, "week": "2026-10-25~2026-10-28", "start": "2026-10-25", "end": "2026-10-28"}),
+                     ("2026-10-24", "run_impact_load_7d", 32370.0, {"tolerance": 31674, "distance_m": 32761, "phrase": "ABOVE_TOLERANCE"})], hrows
+    mid = normalize_history({"running_tolerance": [{"calendarDate": "2026-11-14", "tolerance": 32590, "startOfWeek": "2026-11-08", "endOfWeek": "2026-11-14"},
+                                                   {"calendarDate": "2026-11-21", "tolerance": 32201, "startOfWeek": "2026-11-16", "endOfWeek": "2026-11-21"},     # Garmin 自己給的週一起 6 天週 → 留
+                                                   {"calendarDate": "2026-11-26", "tolerance": 31674, "startOfWeek": "2026-11-22", "endOfWeek": "2026-11-26"}]})
+    assert [r[0] for r in mid] == ["2026-11-14", "2026-11-21", "2026-11-26"], mid
+    print(f"tolerance: {len(weeks)} 週, {len(days)} 天")
+
+    # ---- 逐秒：Garmin directRunCadence 是單腳值 → 有 directDoubleCadence 用它，沒有就 ×2；衝擊係數兩位小數
     fake = {"details": {"metricDescriptors": [{"key": "sumDuration", "metricsIndex": 0}, {"key": "directRunCadence", "metricsIndex": 1},
-                                              {"key": "directHeartRate", "metricsIndex": 2}, {"key": "directSpeed", "metricsIndex": 3}, {"key": "sumDistance", "metricsIndex": 4}],
-                        "activityDetailMetrics": [{"metrics": [t, 85 + (t % 2), 120 + t, 3.0, 3.0 * t]} for t in range(0, 60)]}}
+                                              {"key": "directHeartRate", "metricsIndex": 2}, {"key": "directSpeed", "metricsIndex": 3}, {"key": "sumDistance", "metricsIndex": 4},
+                                              {"key": "directImpactLoadFactor", "metricsIndex": 5}],
+                        "activityDetailMetrics": [{"metrics": [t, 85 + (t % 2), 120 + t, 3.0, 3.0 * t, 1.25]} for t in range(0, 60)]}}
     names, samples = R.timeseries(fake)
-    assert samples[0]["cadence_spm"] == 170 and "cadence_spm" in names and "run_cadence_half_spm" in names
+    assert samples[0]["cadence_spm"] == 170 and "cadence_spm" in names and "run_cadence_half_spm" in names and "impact_load_factor" in names
     hdr, rows = R.downsample(samples, 15, "running")
-    assert hdr[0] == "時間" and "步頻" in hdr and "HR" in hdr and "配速/速度" in hdr and len(rows) == 4, (hdr, len(rows))
-    assert rows[0][hdr.index("步頻")] == "171" and rows[0][hdr.index("配速/速度")] == "5:33/km" and rows[0][hdr.index("km")] == "0.04"
+    assert hdr[0] == "時間" and "步頻" in hdr and "HR" in hdr and "配速/速度" in hdr and "衝擊係數" in hdr and len(rows) == 4, (hdr, len(rows))
+    assert rows[0][hdr.index("步頻")] == "171" and rows[0][hdr.index("配速/速度")] == "5:33/km" and rows[0][hdr.index("km")] == "0.04" and rows[0][hdr.index("衝擊係數")] == "1.25"
     fake2 = {"details": {"metricDescriptors": [{"key": "sumDuration", "metricsIndex": 0}, {"key": "directRunCadence", "metricsIndex": 1}, {"key": "directDoubleCadence", "metricsIndex": 2}],
                          "activityDetailMetrics": [{"metrics": [0, 85, 172]}]}}
     _, s2 = R.timeseries(fake2); assert s2[0]["cadence_spm"] == 172, "有雙腳值就用雙腳值"
@@ -62,11 +129,13 @@ with Store(DB) as store:
     y = R.write_year_report(store, out)
     ymd = Path(y["md"]).read_text(encoding="utf-8")
     for h in ("## 運動員基準", "## 總覽（依項目）", "## 每月訓練量", "## 每週訓練量", "## 跑步", "## 體能指標趨勢", "## 恢復與健康", "## 體重紀錄", "## 賽事", "## 傷病與限制",
-              "## 個人情境", "## 全部活動清單", "## 附錄：名詞解釋", "個人最佳（一年內）"):
+              "## 個人情境", "## 全部活動清單", "## 附錄：名詞解釋", "個人最佳（一年內）", "| 衝擊負荷km |",
+              "## 跑步耐受度（Running Tolerance）", "- 耐受度（km/週）：期初", "週衝擊負荷超過耐受度", "每日 Garmin 狀態分佈（", "### 每月（由每日 7 天滾動負荷統計）", "### 每週（Garmin 週，週日起算）"):
         assert h in ymd, h
+    assert ymd.index("## 跑步耐受度") < ymd.index("## 體能指標趨勢") and "run_impact_load_7d" not in ymd, "每日負荷只在專門段落，不進一般指標表"
     assert y["activities"] > 0 and y["md"].endswith("year_summary.md")
     rows = list(csv.DictReader(open(y["csv"], encoding="utf-8")))
-    assert len(rows) == y["activities"] and "training_load" in rows[0] and "hr_zone_s" in rows[0]
+    assert len(rows) == y["activities"] and "training_load" in rows[0] and "hr_zone_s" in rows[0] and "impact_load" in rows[0]
     assert f"全部活動清單（{y['activities']} 筆" in ymd
     print(f"year: {y['start']}~{y['end']} {y['activities']} 筆, {y['chars']} 字")
     y90 = R.year_report(store, days=90)[1]; assert (y90["end"] - y90["start"]).days == 89
@@ -76,8 +145,10 @@ with Store(DB) as store:
     m = R.write_milestones_report(store, out)
     mmd = Path(m["md"]).read_text(encoding="utf-8")
     for h in ("## 運動員基準", f"## 超過 {m['hours']:g} 小時的訓練（{m['long']} 筆）", "## Garmin 標記的個人紀錄", "## 個人最佳（各類別前 5 名）", "### 跑步", "#### 最長距離",
-              "## 破紀錄時間線", "## 附錄：名詞解釋"):
+              "## 破紀錄時間線", "## 附錄：名詞解釋", "## 跑步耐受度與週衝擊負荷", "#### 最高週衝擊負荷前", "耐受度最高點"):
         assert h in mmd, h
+    if any(a.impact_load for a in all_acts):
+        assert "#### 最高單次衝擊負荷" in mmd and "最高單次衝擊負荷：**" in mmd
     assert m["md"].endswith("milestones.md") and m["activities"] == len(all_acts)
     assert m["long"] == sum(1 for a in all_acts if (a.duration_s or 0) > 7200) and m["prs"] == sum(1 for a in all_acts if a.is_pr)
     cats = R.pb_categories()
@@ -132,5 +203,6 @@ with Store(empty) as st:
     except ValueError as e:
         assert "sync" in str(e)
     md, meta = R.year_report(st); assert "這段期間沒有活動" in md and meta["activities"] == []
-    md, meta = R.milestones_report(st); assert "（沒有）" in md and meta["long"] == [] and meta["events"] == []
+    md, meta = R.milestones_report(st); assert "（沒有）" in md and meta["long"] == [] and meta["events"] == [] and "## 跑步耐受度" not in md
+    assert "## 跑步耐受度" not in R.year_report(st)[0], "沒資料就沒有這一節"
 print("ALL OK (report)")

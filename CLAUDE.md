@@ -27,7 +27,7 @@
 - 重啟期間進行中的對話會自動接回，正在等回覆的那一句會掉。
 
 ## 常見任務入口
-- 同步：`sync daily` / `sync activities --days N` / `sync all`
+- 同步：`sync daily` / `sync activities --days N` / `sync all` / `sync tolerance --days N`（只更新跑步耐受度）
 - 看 AI 拿到什麼：`tool preflight`、`tool get_health_status`
 - 記憶：`context show|note|event|interest`
 - 知識庫：`kb download`（抓發布版）/ `kb search` / `kb build --manifest`（照 kb/papers.tsv 重建）/ `kb build --topics X` / `kb stats`；發布新版：`kb export` + `kb manifest`（HANDOFF §7）

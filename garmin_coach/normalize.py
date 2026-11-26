@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from datetime import date, datetime, timezone
 from typing import Any, Iterable, Optional
 
@@ -400,6 +401,7 @@ def normalize_activity(item: dict[str, Any], bundle: Optional[dict[str, Any]] = 
     s.te_label = pick("trainingEffectLabel", "trainingEffectLabel")
     s.training_load = _num(pick("activityTrainingLoad", "activityTrainingLoad"))
     s.vo2max = _num(pick("vO2MaxValue", "vO2MaxValue"))
+    s.impact_load = _num(pick("impactLoad", "impactLoad"))
 
     s.device_temp_min_c = _num(pick("minTemperature", "minTemperature"))
     s.device_temp_max_c = _num(pick("maxTemperature", "maxTemperature"))
@@ -619,9 +621,22 @@ def normalize_history(raw: dict[str, Any]) -> list[tuple[str, str, Optional[floa
     for r in dig(raw.get("hill"), "hillScoreDTOList") or []:
         if isinstance(r, dict) and r.get("calendarDate") and r.get("overallScore") is not None:
             rows.append((r["calendarDate"], "hill_score", _num(r["overallScore"]), {"strength": r.get("strengthScore"), "endurance": r.get("enduranceScore")}))
-    for r in raw.get("running_tolerance") or []:
-        if isinstance(r, dict) and r.get("calendarDate"):
-            rows.append((r["calendarDate"], "run_tolerance", _num(r.get("tolerance")),
-                         {"impact_load": r.get("totalImpactLoad"), "distance_m": r.get("totalDistance"),
-                          "week": f"{r.get('startOfWeek')}~{r.get('endOfWeek')}"}))
+    # 跑步耐受度（Running Tolerance）weekly：Garmin 週（日–六）累計；calendarDate 是週末日，進行中的那週則是抓取當天（會一天一筆快照）
+    # 查詢範圍的第一個 bucket 會從範圍起日切齊（起日不是真正的週起日、總量只含部分天）：最早那筆的週起日星期與眾數不同就丟掉。
+    # 中間偶爾也有 Garmin 自己給的非整週（例如週一起、6 天），那是真資料，保留，報告會加註。
+    wk = [r for r in raw.get("running_tolerance") or [] if isinstance(r, dict) and r.get("calendarDate") and r.get("startOfWeek")]
+    wd = Counter(date.fromisoformat(str(r["startOfWeek"])[:10]).weekday() for r in wk)
+    mode = wd.most_common(1)[0][0] if wd else None
+    earliest = min((str(r["calendarDate"]) for r in wk), default=None)
+    for r in wk:
+        if len(wk) > 1 and str(r["calendarDate"]) == earliest and date.fromisoformat(str(r["startOfWeek"])[:10]).weekday() != mode:
+            continue
+        rows.append((r["calendarDate"], "run_tolerance", _num(r.get("tolerance")),
+                     {"impact_load": r.get("totalImpactLoad"), "distance_m": r.get("totalDistance"),
+                      "week": f"{r.get('startOfWeek')}~{r.get('endOfWeek')}", "start": r.get("startOfWeek"), "end": r.get("endOfWeek")}))
+    # daily：每天的 7 天滾動衝擊負荷、當時的耐受度、Garmin 狀態片語（LOW_LOAD_xDAYS / MEDIUM_LOAD / ABOVE_TOLERANCE ...）
+    for r in raw.get("running_tolerance_daily") or []:
+        if isinstance(r, dict) and r.get("calendarDate") and r.get("acuteImpactLoad") is not None:
+            rows.append((r["calendarDate"], "run_impact_load_7d", _num(r.get("acuteImpactLoad")),
+                         {"tolerance": r.get("acuteTolerance"), "distance_m": r.get("acuteDistance"), "phrase": r.get("runningToleranceFeedBackPhrase")}))
     return rows

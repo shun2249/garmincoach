@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import logging
 from datetime import date, timedelta
-from typing import Any, Iterator, Optional
+from typing import Any, Iterable, Iterator, Optional
 
 from . import config
 from .client import GarminClient, dump_raw
@@ -186,6 +186,27 @@ def sync_history(client: GarminClient, store: Store, days: int = 365) -> int:
     return n
 
 
+def sync_running_tolerance(client: GarminClient, store: Store, days: int = 35) -> int:
+    """只更新跑步耐受度（Garmin 週累計 + 每日 7 天滾動負荷），2 次呼叫。
+    新跑步進來後呼叫，報告裡「該週累計」「當天 7 天滾動」才會含這一次。"""
+    config.ensure_dirs()
+    end = date.today()
+    raw = client.fetch_tolerance(end - timedelta(days=days), end)
+    dump_raw(config.RAW_DIR / "physio" / "tolerance" / f"{end.isoformat()}.json", raw)
+    n = store.upsert_metrics(normalize_history(raw))
+    log.info("running tolerance: %d 筆", n)
+    return n
+
+
+def has_new_runs(store: Store, ids: Iterable[int]) -> bool:
+    """這批活動裡有沒有跑步（決定要不要順手更新跑步耐受度）。"""
+    for aid in ids:
+        a = store.get_activity(int(aid))
+        if a and a.sport and "run" in a.sport:
+            return True
+    return False
+
+
 def sync_all(client: GarminClient, store: Store, days: int = 14, force: bool = False, with_details: bool = True) -> dict[str, int]:
     end = date.today()
     start = end - timedelta(days=days - 1)
@@ -215,13 +236,18 @@ def reprocess(store: Store) -> dict[str, int]:
                 sess.sources.append("open_meteo_aqi")
         store.upsert_activity(sess)
         counts["activities"] += 1
+    # 指標歷史（history_<日期>.json）與輕量耐受度（tolerance/<日期>.json）依日期先後一起套用，晚抓的蓋早抓的
+    hist = [(f.stem[len("history_"):], f) for f in (config.RAW_DIR / "physio").glob("history_*.json")]
+    hist += [(f.stem, f) for f in (config.RAW_DIR / "physio" / "tolerance").glob("*.json")]
+    for _, f in sorted(hist):
+        store.upsert_metrics(normalize_history(json.loads(f.read_text(encoding="utf-8"))))
     for f in sorted((config.RAW_DIR / "physio").glob("*.json")):
         raw = json.loads(f.read_text(encoding="utf-8"))
         if f.stem == "profile":
             for k, v in normalize_profile(raw).items():
                 Context(store).set_profile(k, v)
         elif f.stem.startswith("history_"):
-            store.upsert_metrics(normalize_history(raw))
+            continue
         else:
             store.upsert_physio(normalize_physio(date.fromisoformat(f.stem), raw))
             counts["physio"] += 1

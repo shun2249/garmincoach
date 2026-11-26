@@ -106,9 +106,11 @@ async def main():
         return len(NEW)
     def fake_daily(client, store, start, end, **k): calls.append(f"daily:{(end - start).days + 1}"); return 2
     GC.GarminClient, GS.sync_activities, GS.sync_daily = FakeClient, fake_acts, fake_daily
+    GS.sync_running_tolerance = lambda client, store, days=35: calls.append("tolerance") or 2      # 新活動是跑步才會多這一步
     NEW = [1]; bot.svc.pending_reports = []; bot.svc.last_sync = 0
     r = await bot.svc.run(bot.svc.auto_sync); print("auto_sync(new) |", calls, r["new"], len(r["reports"]))
-    assert calls == ["login", "activities", "daily:2"] and r["new"] == [detailed.activity_id] and len(r["reports"]) == 1 and bot.svc.pending_reports and bot.svc.last_sync > 0
+    expect = ["login", "activities", "daily:2"] + (["tolerance"] if "run" in (detailed.sport or "") else [])
+    assert calls == expect and r["new"] == [detailed.activity_id] and len(r["reports"]) == 1 and bot.svc.pending_reports and bot.svc.last_sync > 0, calls
     NEW = []; calls.clear(); bot.svc.pending_reports = []
     r = await bot.svc.run(bot.svc.auto_sync); assert calls == ["login", "activities"] and r["new"] == [] and r["reports"] == [] and not bot.svc.pending_reports
     # 每日完整更新（假 Garmin）：每日 3 天 + 活動 + 體能 + 身體資料 + 一年指標；沒有新活動也要重寫年度總結與標誌性紀錄
