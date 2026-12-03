@@ -18,7 +18,7 @@
 | AI 教練 | 正常。分流：簡單題 `gpt-6-luna`、深入題 `gpt-6.1-sol`（`classify_depth` 用 luna 分類，`OPENAI_ROUTER` 可關），萃取 luna。簡單題約 US$0.003、深入題 US$0.02–0.07 |
 | 知識庫 | 建好。2,285 篇論文（2016–2026，含運動醫學 4 主題）、664 篇有全文、21,543 段全部向量化，`data/knowledge.db` 217 MB。全文抓取失敗 142 篇（Europe PMC 500），`kb build --retry-errors` 可再補。公開版：`kb export` 打包成 69 MB 的 `knowledge.db.xz`，預設抓 GitHub Release（tag `kb-2026-10-28`，2026-10-28 尚未建）、404 就抓備援 `KB_PACK_FALLBACK_URL`（作者 Dropbox `garmincoach-kb/` 的分享連結，已實測），別人 `kb download`；論文清單 `kb/papers.tsv` 進 git |
 | Telegram bot | 已上線（bot 帳號與白名單 user id 只在 `.env`）。由 `scripts/botctl.sh` 跑著；systemd 服務檔備好但未安裝（見 §7） |
-| 訓練報告 | 已做（2026-11-21）。`report.py`：單次訓練完整報告 + 一年總結（Markdown + CSV）寫到 `REPORT_DIR`（作者 `~/Dropbox/garmincoach-reports`）；`sync` 後與 bot 定時檢查（`AUTO_SYNC_MINUTES`=60）自動產生，新報告傳到 Telegram；每天 `DAILY_SYNC_AT`=08:00 完整更新並重寫總結；`/report` 隨時產生 |
+| 訓練報告 | 已做（2026-11-21）。`report.py`：單次訓練完整報告 + 一年總結（Markdown + CSV）寫到 `REPORT_DIR`（作者 `~/Dropbox/garmincoach-reports`）；`sync` 後與 bot 定時檢查（`AUTO_SYNC_MINUTES`，作者設 30，預設 60）自動產生，新報告傳到 Telegram；每天 `DAILY_SYNC_AT`=08:00 完整更新並重寫總結；`/report` 隨時產生 |
 | 記憶內容 | 賽事數筆（A/B/C 優先級）、筆記若干、名詞數個、對話十餘段；內容只在本機 `data/garmin_coach.db` |
 | 網路搜尋 | 已做（2026-10-21）。`search_web` 工具：OpenAI Responses API 內建 `web_search` 的子請求（luna），閘門順序 快取 → 論文知識庫能否回答 → 每日 5 次 / 每段對話 3 次；結果（整理全文、搜尋動作、來源、引用、原始項目、用量、費用、向量）全部記在 `web_searches`。實測一次上網 US$0.04–0.05（4 次 web_search 呼叫，按 US$0.01/次估）、快取命中免費 |
 | 測試 | `tests/run.sh` 八支離線測試全部通過 |
