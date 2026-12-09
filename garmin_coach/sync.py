@@ -207,6 +207,39 @@ def has_new_runs(store: Store, ids: Iterable[int]) -> bool:
     return False
 
 
+def check_new(client: GarminClient, store: Store, days: int = 3, report: bool = True) -> dict[str, Any]:
+    """輕量檢查（`sync check`）：只抓最近 days 天的活動清單（1 次呼叫）；有新活動才補細節、重抓今昨兩天的每日資料、
+    新活動裡有跑步再更新跑步耐受度（2 次呼叫），然後寫報告。沒新活動但年度總結超過 24 小時也會重寫總結。
+    適合排程頻繁執行（每 30–60 分鐘跑一次很合適）。"""
+    from . import report as R
+    end = date.today()
+    new_ids: list[int] = []
+    sync_activities(client, store, end - timedelta(days=days - 1), end, collect=new_ids)
+    if new_ids:
+        sync_daily(client, store, end - timedelta(days=1), end)
+        if has_new_runs(store, new_ids):
+            sync_running_tolerance(client, store)
+    rep = R.after_sync(store, new_ids) if report and config.REPORT_AUTO and (new_ids or R.summary_stale()) else None
+    return {"new": new_ids, "reports": (rep or {}).get("sessions", []), "summary": (rep or {}).get("summary"), "milestones": (rep or {}).get("milestones")}
+
+
+def full_sync(client: GarminClient, store: Store, days: int = 3, report: bool = True) -> dict[str, Any]:
+    """完整更新（`sync full`，原本 bot 每天 08:00 做的事）：每日恢復（最近 days 天）、活動（含細節）、體能快照、身體資料、
+    一年指標歷史（含跑步耐受度）；然後寫新訓練的報告，並一定重寫年度總結與標誌性紀錄。約 35 次 Garmin 呼叫。"""
+    from . import report as R
+    end = date.today()
+    start = end - timedelta(days=days - 1)
+    new_ids: list[int] = []
+    nd = sync_daily(client, store, start, end)
+    na = sync_activities(client, store, start, end, collect=new_ids)
+    sync_physio(client, store, end)
+    prof = sync_profile(client, store)
+    nh = sync_history(client, store, days=365)
+    rep = R.after_sync(store, new_ids, force_summary=True) if report and config.REPORT_AUTO else None
+    return {"daily": nd, "activities": na, "history": nh, "new": new_ids, "profile": prof,
+            "reports": (rep or {}).get("sessions", []), "summary": (rep or {}).get("summary"), "milestones": (rep or {}).get("milestones")}
+
+
 def sync_all(client: GarminClient, store: Store, days: int = 14, force: bool = False, with_details: bool = True) -> dict[str, int]:
     end = date.today()
     start = end - timedelta(days=days - 1)

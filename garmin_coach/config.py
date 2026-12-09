@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-import re
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -13,7 +12,9 @@ load_dotenv(PROJECT_ROOT / ".env")
 DATA_DIR = Path(os.getenv("GARMIN_COACH_DATA", PROJECT_ROOT / "data")).expanduser()
 RAW_DIR = DATA_DIR / "raw"
 BRIEF_DIR = PROJECT_ROOT / "briefs"
-DB_PATH = DATA_DIR / "garmin_coach.db"
+# 資料庫可單獨指到別處：Colab 上 Google Drive 的 FUSE 掛載不適合 SQLite，資料庫放本機、跑完再複製回 Drive（colab/ 筆記本就是這樣做）
+DB_PATH = Path(os.getenv("GARMIN_COACH_DB") or (DATA_DIR / "garmin_coach.db")).expanduser()
+KB_DB_PATH = Path(os.getenv("GARMIN_COACH_KB") or (DATA_DIR / "knowledge.db")).expanduser()
 
 GARMIN_EMAIL = os.getenv("GARMIN_EMAIL")
 GARMIN_PASSWORD = os.getenv("GARMIN_PASSWORD")
@@ -64,26 +65,13 @@ WEB_SEARCH_COUNTRY = os.getenv("WEB_SEARCH_COUNTRY", "TW")                  # �
 WEB_SEARCH_TIMEZONE = os.getenv("WEB_SEARCH_TIMEZONE", "Asia/Taipei")       # 搜尋時的時區（IANA）
 WEB_KB_FLOOR = float(os.getenv("WEB_KB_FLOOR", "0.45"))                   # 查詢與知識庫最高相似度低於此 → 知識庫顯然沒有，直接放行；以上 → 便宜模型判斷知識庫能否回答
 
-# Telegram 介面（python -m garmin_coach telegram）
-TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN") or None
-_tg_users = [x.strip().lstrip("@") for x in os.getenv("TELEGRAM_ALLOWED_USERS", "").replace(";", ",").split(",") if x.strip()]
-TELEGRAM_ALLOWED_USERS = {int(x) for x in _tg_users if x.isdigit()}                 # 數字 user id（最可靠）
-TELEGRAM_ALLOWED_USERNAMES = {x.lower() for x in _tg_users if not x.isdigit()}      # 或 @username（可改名，較不嚴格）
-TELEGRAM_IDLE_MINUTES = int(os.getenv("TELEGRAM_IDLE_MINUTES", "30"))
-
-# 訓練報告（report.py）：給 ChatGPT 等 AI 讀的 Markdown。REPORT_DIR 建議指向 Dropbox 同步資料夾；預設專案內 briefs/
+# 訓練報告（report.py）：給 ChatGPT 等 AI 讀的 Markdown。REPORT_DIR 建議指向 Dropbox / Google Drive 同步資料夾（Colab 直接指到掛載的 Drive）；預設專案內 briefs/
 REPORT_DIR = Path(os.getenv("REPORT_DIR") or BRIEF_DIR).expanduser()
 REPORT_AUTO = os.getenv("REPORT_AUTO", "1") == "1"                      # 同步到新訓練（有細節）就自動寫單次報告、年度總結隔天重寫
 REPORT_CSV = os.getenv("REPORT_CSV", "1") == "1"                        # 單次報告另附完整逐秒 CSV；年度總結另附活動清單 CSV
 REPORT_STEP_S = int(os.getenv("REPORT_STEP_S", "0"))                    # 報告內逐秒表的間距（秒）；0 = 依時長自動（≤30 分 15 秒、≤90 分 30 秒、其餘 60 秒）
 REPORT_SUMMARY_DAYS = int(os.getenv("REPORT_SUMMARY_DAYS", "365"))      # 年度總結涵蓋天數
 REPORT_LONG_HOURS = float(os.getenv("REPORT_LONG_HOURS", "2"))        # 標誌性紀錄：超過幾小時的訓練算「長時間」
-# Telegram bot 定時檢查 Garmin（分鐘；0 = 關閉）：抓最近 3 天活動清單（1 次呼叫），有新訓練才補細節、重抓今昨每日資料、寫報告，並把 Markdown 傳給白名單裡的數字 id
-AUTO_SYNC_MINUTES = int(os.getenv("AUTO_SYNC_MINUTES", "60"))
-# 每天固定一次的完整更新（HH:MM，依 WEB_SEARCH_TIMEZONE 的時區；空白 = 關閉）：每日恢復 3 天、活動、體能快照、身體資料、一年指標歷史，並重寫年度總結與標誌性紀錄
-_daily_at = os.getenv("DAILY_SYNC_AT", "08:00").strip()
-DAILY_SYNC_AT = (int(_daily_at.split(":")[0]), int(_daily_at.split(":")[1])) if re.fullmatch(r"\d{1,2}:\d{2}", _daily_at) and int(_daily_at.split(":")[0]) < 24 and int(_daily_at.split(":")[1]) < 60 else None
-REPORT_TELEGRAM = os.getenv("REPORT_TELEGRAM", "1") == "1"              # 自動同步到新訓練時把報告檔傳到 Telegram
 
 # Garmin 對短時間大量請求很敏感，每次呼叫間隔秒數
 API_PAUSE_SECONDS = float(os.getenv("GARMIN_API_PAUSE", "0.4"))

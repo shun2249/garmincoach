@@ -36,7 +36,7 @@ from . import config
 
 log = logging.getLogger(__name__)
 
-KB_DB = config.DATA_DIR / "knowledge.db"
+KB_DB = config.KB_DB_PATH
 KB_RAW = config.DATA_DIR / "knowledge_raw"
 KB_MANIFEST = config.PROJECT_ROOT / "kb" / "papers.tsv"     # 論文清單（進 git）
 PACK_PART_BYTES = 25 * 1024 * 1024   # 發布包分片大小（聊天介面、部分上傳工具有 30 MiB 限制）；kb download 會自動接回來
@@ -762,7 +762,7 @@ def _expected_sha(src: str, local: Optional[Path]) -> Optional[str]:
 
 def import_pack(src: Optional[str] = None, dst: Path = KB_DB, force: bool = False, sha256: Optional[str] = None) -> dict[str, Any]:
     """下載（或從本機檔）安裝知識庫：單檔或分片（預設來源 404 時改抓 KB_PACK_FALLBACK_URL）→ 驗 sha256 → 解壓到暫存檔 → 重建 FTS → 換掉 data/knowledge.db。
-    已有論文的知識庫不覆蓋，除非 force。Telegram bot 跑著的話換完要重啟才會用到新檔。"""
+    已有論文的知識庫不覆蓋，除非 force。"""
     use_default = not src
     src = src or config.KB_PACK_URL
     dst = Path(dst)

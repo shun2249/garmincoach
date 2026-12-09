@@ -7,7 +7,7 @@ import logging
 import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 from . import config
 from .brief import build_brief, to_markdown
@@ -47,6 +47,23 @@ def cmd_sync(args: argparse.Namespace) -> None:
         start = args.frm or (end - timedelta(days=args.days - 1))
         args.days_given = "--days" in sys.argv
         new_ids: list[int] = []
+        if args.what in ("check", "full"):                      # 排程用：輕量檢查 / 完整更新（Colab 或 cron 跑這兩個就夠）
+            days = args.days if args.days_given else 3
+            report = config.REPORT_AUTO and not args.no_report
+            if args.what == "full":
+                r = S.full_sync(c, store, days=days, report=report)
+                print(f"full: 每日 {r['daily']} 天、活動 {r['activities']} 筆（新 {len(r['new'])} 筆）、指標 {r['history']} 筆")
+            else:
+                r = S.check_new(c, store, days=days, report=report)
+                print("check: " + (f"新活動 {len(r['new'])} 筆 {r['new']}" if r["new"] else "沒有新活動"))
+            for x in r["reports"]:
+                print(f"報告: {x['md']}")
+            if r["summary"]:
+                print(f"年度總結: {r['summary']['md']}")
+            if r["milestones"]:
+                print(f"標誌性紀錄: {r['milestones']['md']}")
+            print("資料庫統計:", store.counts())
+            return
         if args.what in ("all", "daily"):
             n = S.sync_daily(c, store, start, end, force=args.force)
             print(f"daily: {n} 天已更新")
@@ -207,28 +224,68 @@ def cmd_context(args: argparse.Namespace) -> None:
                 print(f"{i['term']:<20} x{i['count']:<3} 最近 {i['last_seen'][:10]}  {i['definition'] or ''}")
 
 
+def cost_text(store: Store) -> str:
+    """今天 / 本月的 OpenAI 費用（llm_calls）與網路搜尋次數。"""
+    from .websearch import WebCache
+    c = store.conn
+    today = date.today().isoformat(); month = today[:7]
+
+    def q(where: str, arg: str) -> tuple[int, float]:
+        r = c.execute(f"SELECT COUNT(*), COALESCE(SUM(cost_usd),0) FROM llm_calls WHERE {where}", (arg,)).fetchone()
+        return int(r[0]), float(r[1])
+    n_t, c_t = q("ts >= ?", today); n_m, c_m = q("ts >= ?", month + "-01")
+    budget = config.OPENAI_DAILY_BUDGET_USD
+    lines = [f"今天：{n_t} 次呼叫，US${c_t:.3f}" + (f"（上限 US${budget:.2f}）" if budget else ""),
+             f"本月：{n_m} 次呼叫，US${c_m:.3f}"]
+    for row in c.execute("SELECT model, COUNT(*), COALESCE(SUM(cost_usd),0) FROM llm_calls WHERE ts >= ? GROUP BY model", (month + "-01",)):
+        lines.append(f"  {row[0]}: {row[1]} 次, US${row[2]:.3f}")
+    wc = WebCache(store)
+    wt, wct, wh_t = wc.stats(today); wm, wcm, wh_m = wc.stats(month + "-01")
+    lines.append(f"網路搜尋：今天 {wt} 次（上限 {config.WEB_SEARCH_DAILY_MAX}）US${wct:.3f}、快取命中 {wh_t}；本月 {wm} 次 US${wcm:.3f}、命中 {wh_m}（已含在上面）")
+    lines.append("（只含對話、萃取、分流、網路搜尋；知識庫 embedding 另計，見 data/logs）")
+    return "\n".join(lines)
+
+
+def web_text(store: Store, arg: Optional[str] = None) -> str:
+    """列最近的網路搜尋紀錄；給 id 看某一筆完整內容。"""
+    from .websearch import WebCache
+    wc = WebCache(store)
+    if arg and arg.strip().isdigit():
+        r = wc.get(int(arg))
+        if not r:
+            return f"找不到網路快取 #{arg}"
+        cites = json.loads(r.get("citations") or "[]")
+        return (f"#{r['id']} {r['ts'][:16]}  {r['query']}\n理由：{r.get('reason') or ''}\n"
+                f"知識庫相似度 {r.get('kb_max_sim')}（{r.get('kb_judged')}）  搜尋 {r.get('calls')} 次  US${r.get('cost_usd') or 0:.4f}  重用 {r.get('hits')} 次\n\n"
+                f"{r.get('summary') or ''}\n\n引用：\n" + "\n".join(f"- {c.get('title') or ''} {c.get('url')}" for c in cites))
+    rows = wc.list(15, all_status=True)
+    if not rows:
+        return "還沒有網路搜尋紀錄。"
+    out = []
+    for r in rows:
+        tag = {"done": "✅", "denied": "⛔", "failed": "❌"}.get(r["status"], "?")
+        extra = f"US${r['cost_usd'] or 0:.3f} 重用{r['hits'] or 0}" if r["status"] == "done" else (r.get("deny_reason") or "")
+        out.append(f"{tag} #{r['id']} {r['ts'][:10]} {r['query'][:40]}  {extra}")
+    return "\n".join(out) + "\n\nweb show ID 看完整內容"
+
+
 def cmd_cost(args: argparse.Namespace) -> None:
-    from .telegram_bot import CoachService
-    print(CoachService().cost())
+    with Store() as store:
+        print(cost_text(store))
 
 
 def cmd_web(args: argparse.Namespace) -> None:
-    from .telegram_bot import CoachService
     from .tools import Tools
-    from .store import Store
     if args.web_cmd == "list":
-        print(CoachService().web())
+        with Store() as store:
+            print(web_text(store))
     elif args.web_cmd == "show":
-        print(CoachService().web(str(args.id)))
+        with Store() as store:
+            print(web_text(store, str(args.id)))
     elif args.web_cmd == "search":
         with Store() as store:
             r = Tools(store).search_web(args.query, reason=args.reason or "手動查詢", ignore_cache=args.ignore_cache)
         print(json.dumps(r, ensure_ascii=False, indent=1, default=str))
-
-
-def cmd_telegram(args: argparse.Namespace) -> None:
-    from .telegram_bot import main
-    main()
 
 
 def cmd_chat(args: argparse.Namespace) -> None:
@@ -274,7 +331,6 @@ def cmd_kb(args: argparse.Namespace) -> None:
         st = r.pop("stats")
         r.update({"papers": st["papers"], "with_fulltext": st["with_fulltext"], "chunks": st["chunks"], "embedded": st["embedded"]})
         _print_json(r)
-        print("（Telegram bot 跑著的話要 scripts/botctl.sh restart 才會用到新知識庫）")
         return
     if args.kb_cmd == "export":
         _print_json(export_pack(KB_DB, args.out, fp16=not args.fp32))
@@ -323,8 +379,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_parser("login", help="登入 Garmin 並快取 token").set_defaults(fn=cmd_login)
 
     s = sp.add_parser("sync", help="同步資料到本地 SQLite")
-    s.add_argument("what", nargs="?", choices=["all", "daily", "activities", "physio", "profile", "history", "details", "tolerance"], default="all",
-                   help="details = 替只有摘要的活動補抓分段/逐秒（配 --min-km / --days / --limit）；tolerance = 只更新跑步耐受度（2 次呼叫，--days 往前幾天）")
+    s.add_argument("what", nargs="?", choices=["all", "daily", "activities", "physio", "profile", "history", "details", "tolerance", "check", "full"], default="all",
+                   help="check = 輕量檢查有沒有新訓練（1 次呼叫，有新的才補細節、今昨恢復、耐受度並寫報告）；full = 完整更新（恢復 3 天、活動、體能、身體資料、一年指標，"
+                        "並重寫年度總結與標誌性紀錄，約 35 次呼叫）；details = 替只有摘要的活動補抓分段/逐秒（配 --min-km / --days / --limit）；"
+                        "tolerance = 只更新跑步耐受度（2 次呼叫，--days 往前幾天）")
     s.add_argument("--min-km", type=float, default=0, help="details：只補至少這麼長的活動")
     s.add_argument("--limit", type=int, default=None, help="details：最多補幾筆")
     s.add_argument("--days", type=int, default=14, help="往前幾天（預設 14）")
@@ -424,9 +482,6 @@ def build_parser() -> argparse.ArgumentParser:
     wse = wsp.add_parser("search", help="走完整閘門（快取→知識庫→上限）後才真的上網，會寫進真實資料庫")
     wse.add_argument("query"); wse.add_argument("--reason"); wse.add_argument("--ignore-cache", action="store_true")
     wb.set_defaults(fn=cmd_web)
-
-    tg = sp.add_parser("telegram", help="啟動 Telegram bot（需 TELEGRAM_BOT_TOKEN）")
-    tg.set_defaults(fn=cmd_telegram)
 
     tl = sp.add_parser("tool", help="直接呼叫 AI 工具看結果（tool list 列出全部；tool preflight 看訓練前資料包）")
     tl.add_argument("name")

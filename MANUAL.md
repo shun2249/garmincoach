@@ -6,9 +6,9 @@
 
 ## 1. 產品概述
 
-Garmin AI 教練是一套單人使用的個人耐力運動教練：把 Garmin Connect 的資料抓到本機 SQLite，讓 OpenAI 模型扮演教練，透過 Telegram 或終端機對話。對話中模型自己呼叫工具取資料、查論文知識庫、必要時上網查賽事資訊，並把學到的事（賽事、傷痛、體感、常問名詞）寫回記憶，下次對話沿用。
+Garmin AI 教練是一套單人使用的個人耐力運動教練：把 Garmin Connect 的資料抓到本機 SQLite，讓 OpenAI 模型扮演教練，透過終端機對話；不用 AI 的話，「同步 → 報告」管線會把資料整理成 ChatGPT / Gemini 能讀的 Markdown（可整套跑在 Google Colab、資料放 Google Drive）。對話中模型自己呼叫工具取資料、查論文知識庫、必要時上網查賽事資訊，並把學到的事（賽事、傷痛、體感、常問名詞）寫回記憶，下次對話沿用。
 
-**給誰用**：一位耐力運動員（跑步、自行車、游泳、鐵人三項），戴 Garmin 手錶（作者用 fenix 8；任何會同步到 Garmin Connect 的裝置都可以），有 OpenAI API 帳號，用 Telegram。整套系統跑在使用者自己的 Linux 主機上，沒有伺服器、沒有網頁、沒有第二個使用者。公開 repo 裡沒有任何帳號與資料：clone 後填自己的 `.env` 就是自己的教練（第 3 節）。
+**給誰用**：一位耐力運動員（跑步、自行車、游泳、鐵人三項），戴 Garmin 手錶（作者用 fenix 8；任何會同步到 Garmin Connect 的裝置都可以），有 OpenAI API 帳號（只用報告管線的話不需要）。整套系統跑在使用者自己的 Linux 主機或 Google Colab 上，沒有伺服器、沒有網頁、沒有第二個使用者。公開 repo 裡沒有任何帳號與資料：clone 後填自己的 `.env` 就是自己的教練（第 3 節）。
 
 | 功能 | 內容 |
 | --- | --- |
@@ -26,24 +26,24 @@ Garmin AI 教練是一套單人使用的個人耐力運動教練：把 Garmin Co
 | 項目 | 數值 |
 | --- | --- |
 | 程式碼 | Python 3.10.12；公開版 git 歷史從單一 commit 重新開始（作者本機保留舊歷史） |
-| 主要套件 | garminconnect 0.3.2、openai 3.35.1、python-telegram-bot 22.3、pydantic 2.14 |
+| 主要套件 | garminconnect 0.3.2、openai 3.35.1、pydantic 2.14 |
 | Garmin 資料 | 66 天每日資料、344 筆活動（約 65 筆有分段與逐秒細節）、783 筆指標歷史 |
 | 記憶 | 12 段對話、43 條筆記、6 個事件、10 個名詞 |
 | 知識庫 | 2,285 篇論文、664 篇有全文、21,543 段全部向量化，`knowledge.db` 217 MB；發布包 `knowledge.db.xz` 69 MB（GitHub Release），論文清單 `kb/papers.tsv` |
 | 本月 OpenAI 費用 | US$0.955（142 次呼叫；luna 107 次 US$0.068、sol 35 次 US$0.887） |
-| Telegram bot | 由 `scripts/botctl.sh` 跑著（已連續執行 5 天）；systemd 服務檔備好但未安裝 |
+| Telegram bot | 已移除（2026-12-09）；排程改成 `sync check` / `sync full`，可在 Colab 跑（`colab/garmincoach.ipynb`） |
 | 網路搜尋 | 功能已上線，真實資料庫尚無紀錄 |
 
 ## 2. 系統架構
 
-整套系統是一個 Python 套件 `garmin_coach`、兩個 SQLite 檔、四個外部服務，全部跑在同一台 Linux 主機上。沒有伺服器、沒有排程器：同步在每次 Telegram 開新對話時自動做（終端機也能手動跑 `sync`），對話靠 Telegram bot 長駐輪詢。
+整套系統是一個 Python 套件 `garmin_coach`、兩個 SQLite 檔、三個外部服務，跑在同一台 Linux 主機上，或整套搬到 Google Colab（資料放 Google Drive）。沒有伺服器、沒有常駐程式：同步與報告用 `sync check` / `sync full` 手動或排程跑（Colab 筆記本、cron），對話在終端機 `chat`。
 
 ```
  Garmin Connect ──sync──▶ data/raw/*.json ──normalize──▶ data/garmin_coach.db ◀──記憶/對話/記帳──┐
                                                                  ▲                              │
  PubMed / Europe PMC ──kb build──▶ data/knowledge.db ◀──search_knowledge──┐                      │
                                                                           │                      │
- 使用者 ──Telegram bot / 終端機 chat──▶ Coach ──Responses API──▶ OpenAI ──tool calls──▶ Tools ───┘
+ 使用者 ──終端機 chat──▶ Coach ──Responses API──▶ OpenAI ──tool calls──▶ Tools ───┘
                                                                   │
                                       search_web 子請求（獨立 request，luna + web_search）
  Open-Meteo ──AQI / 天氣展望──▶ Tools
@@ -53,7 +53,6 @@ Garmin AI 教練是一套單人使用的個人耐力運動教練：把 Garmin Co
 | --- | --- | --- |
 | Garmin Connect | 資料來源。用 python-garminconnect 打 API，OAuth token 快取在 `~/.garminconnect`，密碼只在 token 失效時用 | 外部 |
 | OpenAI Responses API | 對話模型 gpt-6-luna（簡單題）與 gpt-6.1-sol（深入題）、分流、結束萃取、web_search 子請求、text-embedding-3-small 向量 | 外部 |
-| Telegram Bot API | 手機輸入窗口（自己向 @BotFather 申請的 bot），long polling | 外部 |
 | Open-Meteo | 活動當時的 AQI / PM2.5、未來三天天氣展望（免金鑰） | 外部 |
 | PubMed E-utilities / Europe PMC | 只在 `kb build` 時抓論文與全文 | 外部 |
 | `data/garmin_coach.db` | Garmin 結構化資料、記憶、對話、模型記帳、網路搜尋快取（約 0.9 MB） | 本機 |
@@ -65,7 +64,7 @@ Garmin AI 教練是一套單人使用的個人耐力運動教練：把 Garmin Co
 1. 同步：`sync` → `GarminClient` 抓 JSON → 存 `data/raw/` → `normalize.py` 轉成 Pydantic 模型 → `store.py` upsert 進 SQLite。
 2. 對話：`Coach` 啟動時 `Tools.preflight()` 打包「訓練前資料包」當 system 訊息 → 模型回答或呼叫工具（最多 8 輪）→ 工具結果回填 → 最終回覆。每則訊息即時寫進 `messages` 表。
 3. 寫回：對話中模型呼叫 record_note / record_event / record_interest / log_feedback；結束時 `finish()` 再跑一次萃取補漏。
-4. 兩個入口（終端機 `chat`、Telegram bot）共用同一個 `Coach` 類別，工具、提示詞、記憶邏輯完全一樣。
+4. 報告：`sync` 結尾 `report.after_sync` 把新訓練與總結寫成 Markdown + CSV 到 `REPORT_DIR`；`sync check` / `sync full` 是排程入口（原 Telegram bot 的兩個迴圈，2026-12-09 改成 CLI）。
 
 **模組地圖**（行數為 2026-10-26）
 
@@ -83,14 +82,13 @@ Garmin AI 教練是一套單人使用的個人耐力運動教練：把 Garmin Co
 | `websearch.py` | 269 | `WebSearcher`（web_search 子請求、yes/no 判斷）、`WebCache`（紀錄、快取、相似查詢）、提示詞 |
 | `pricing.py` | 22 | 價目表 `PRICES` 與 `estimate_cost()` |
 | `coach.py` | 552 | `SYSTEM_PROMPT`、`EXTRACT_PROMPT`、`ROUTER_PROMPT`、`OpenAILLM`（Responses API、用量）、`Coach`（對話迴圈、分流、記憶寫回、finish、continue_from） |
-| `telegram_bot.py` | 626 | `CoachService`（單一 worker thread）、`CoachBot`（指令、白名單、閒置自動結束、重啟接續） |
 | `knowledge.py` | 520 | 論文知識庫：PubMed / Europe PMC 抓取、切段、embedding、FTS5 + 向量 RRF 檢索 |
 | `brief.py` | 179 | 不用 API 時的「訓練後整理包」Markdown |
 | `report.py` | ~700 | 給 ChatGPT 讀的訓練報告：單次完整資料 + 一年總結（Markdown + CSV），寫到 `REPORT_DIR`；`after_sync` 在同步後自動產生 |
 | `cli.py` | 389 | argparse 指令入口 `python -m garmin_coach ...` |
-| `tests/` | 6 支 | 離線測試，都用資料庫複本 |
-| `scripts/` | 3 支 | `ask.py`（命令列問一句）、`botctl.sh`（bot 啟停）、`mfa_login.py`（非互動 MFA） |
-| `deploy/` | 1 支 | `garmin-coach-telegram.service`（systemd user unit） |
+| `tests/` | 8 支 | 離線測試，都用資料庫複本或合成資料 |
+| `scripts/` | 2 支 | `ask.py`（命令列問一句）、`mfa_login.py`（非互動 MFA） |
+| `colab/` | 1 本 | `garmincoach.ipynb`：Colab 筆記本（掛載 Drive、clone、路徑指到 Drive、`sync check|full`、報告、資料庫寫回） |
 
 ## 3. 安裝與環境設定
 
@@ -111,8 +109,6 @@ cp .env.example .env && chmod 600 .env
 | --- | --- |
 | `GARMIN_EMAIL` / `GARMIN_PASSWORD` | Garmin Connect 帳密，只在 token 失效時用 |
 | `OPENAI_API_KEY` | OpenAI API 金鑰；建議在 platform.openai.com 用單獨的 project 並設每月預算 |
-| `TELEGRAM_BOT_TOKEN` | @BotFather `/newbot` 給的 token |
-| `TELEGRAM_ALLOWED_USERS` | 允許對話的 Telegram user id（數字，逗號分隔）；第一次先留空 |
 
 秘密只放 `.env`（已在 `.gitignore`，權限 600），不要寫進任何文件、commit 或對話。
 
@@ -123,7 +119,7 @@ cp .env.example .env && chmod 600 .env
 .venv/bin/python scripts/mfa_login.py /tmp/mfa.txt  # 非互動：另一邊 echo 123456 > /tmp/mfa.txt
 ```
 
-登入成功後 token 存在 `~/.garminconnect`（權限 700），之後所有呼叫都走 token，不再需要密碼。Garmin 對帳密登入有 Cloudflare 阻擋與頻率限制，成功一次就不要刪 token、不要重複登入。Telegram bot 在 token 失效時做不了 MFA，會提示回電腦跑上面的指令。
+登入成功後 token 存在 `~/.garminconnect`（權限 700），之後所有呼叫都走 token，不再需要密碼。Garmin 對帳密登入有 Cloudflare 阻擋與頻率限制，成功一次就不要刪 token、不要重複登入。Colab 上 token 失效時用筆記本的「登入」格，或在電腦登入後把 `garmin_tokens.json` 上傳到 Drive 的 `tokens/`。
 
 **第四步：初次資料**
 
@@ -148,47 +144,32 @@ $P kb build            # 自己重搜 14 個主題各 120 高品質 + 60 一般�
 $P kb stats
 ```
 
-**第六步：Telegram**
+**第六步：Colab + Google Drive（選用）**
 
-1. 向 @BotFather 送 `/newbot`，取名後拿到 token，填進 `.env`。
-2. `scripts/botctl.sh start` 啟動，對 bot 講任何話，它會回你的 user id。
-3. 把 id 填進 `TELEGRAM_ALLOWED_USERS`，`scripts/botctl.sh restart`。沒在白名單的人只會被告知 id，拿不到任何資料。
-4. 長期執行改用 systemd（第 10 節）。
+不想在自己的電腦上跑：
+
+1. Drive 建 `我的雲端硬碟/garmincoach/`，上傳 `.env`、`tokens/garmin_tokens.json`（電腦的 `~/.garminconnect/` 那個）、`data/garmin_coach.db`、`data/raw/`、報告資料夾（可省，會重產）。
+2. 開 `colab/garmincoach.ipynb`（README 有 Open in Colab 連結），MODE 選 `check` 或 `full`，執行階段 → 全部執行。
+3. 報告在 Drive 的 `garmincoach/reports/`，直接丟給 ChatGPT / Gemini。之後要更新就再開筆記本跑（一般 Colab 沒有排程）。
 
 **交接時要搬的東西**
 
 | 項目 | 說明 |
 | --- | --- |
 | git repo | 程式、文件、測試，不含任何秘密與資料 |
-| `.env` | 秘密。交接給另一個人時建議重新產生 OpenAI key 與 bot token，不要直接傳送舊的 |
+| `.env` | 秘密。交接給另一個人時建議重新產生 OpenAI key，不要直接傳送舊的 |
 | `data/garmin_coach.db` | 所有記憶與對話都在這，無法重建，一定要備份 |
-| `~/.garminconnect/` | Garmin token；不搬就重新登入 |
+| `~/.garminconnect/` | Garmin token；不搬就重新登入（Colab 版放 Drive 的 `garmincoach/tokens/`） |
 | `data/knowledge.db`、`data/knowledge_raw/` | 可重建，但搬過去省 15 分鐘與約 US$0.11 |
 | `data/raw/` | Garmin 原始 JSON；搬過去才能 `reprocess` 而不用重抓 |
 
 ## 4. 日常使用
 
-日常只需要 Telegram：bot 每小時檢查一次有沒有新訓練，有就更新資料並把報告傳過來，每天早上 8 點再完整更新一次；練完直接打字，開新對話時也會先自動同步 Garmin 最近 3 天（約 10–30 秒，5 分鐘內同步過會略過；失敗不擋對話，開頭會註明改用現有資料）；終端機留給回補資料、看記憶、建知識庫與除錯。
+日常：練完、手錶上傳後跑 `sync check`（1 次 Garmin 呼叫；有新訓練才補細節、今昨恢復、跑步耐受度並寫報告），每天或每週跑一次 `sync full`（完整更新並重寫年度總結與標誌性紀錄）。可以在電腦手動或 cron 跑，也可以打開 Colab 筆記本跑（第 3 節第六步）。報告在 `REPORT_DIR`（Dropbox 或 Google Drive），直接丟給 ChatGPT / Gemini；要和 AI 教練對話用終端機 `chat`（開始前會先同步 Garmin 最近 3 天），回補資料、看記憶、建知識庫也在終端機。
 
-**Telegram 指令**
+**終端機對話**
 
-| 指令 | 作用 | 花錢？ |
-| --- | --- | --- |
-| 直接打字 | 問教練。沒有進行中的對話就自動開新對話（先同步 Garmin，再針對最近一次訓練）；還在閒置時限內的舊對話會自動接回（不同步） | 是 |
-| `/new [activity_id]` | 開新對話（先同步 Garmin），預設最近一次訓練 | 否 |
-| `/continue [對話id]` | 接續上一段對話 | 否 |
-| `/end` | 結束並整理記憶（摘要、筆記、賽事、名詞）；只回摘要，寫入與費用看 log 與 `/cost` | 是（萃取一次） |
-| `/status` | 今天身體狀況（RHR、HRV、睡眠、準備度與 30 天基準） | 否 |
-| `/activities` | 最近的訓練清單 | 否 |
-| `/splits [activity_id]` | 某次訓練的每圈 / 每公里分段表 | 否 |
-| `/report [activity_id\|year\|pb\|all]` | 產生給 ChatGPT 讀的報告檔（Markdown + CSV）並傳到 Telegram：最近一次訓練（預設）/ 一年總結 / 標誌性紀錄 | 否 |
-| `/tools` | 這段對話呼叫過哪些工具 | 否 |
-| `/cost` | 今天與本月 AI 費用，含網路搜尋 | 否 |
-| `/web [id]` | 網路搜尋紀錄；給 id 看那一筆完整內容 | 否 |
-| `/model [auto\|simple\|deep]` | 看或切換分流，跨對話保留 | 否 |
-| `/help` | 說明 | 否 |
-
-回覆尾端的符號：⚡ 便宜模型（luna）、🧠 深入模型（sol）、🔧 這一輪查了哪些工具。沒講話超過 30 分鐘（`TELEGRAM_IDLE_MINUTES`）會自動 `/end`，忘了結束也不會漏記；之後再打字就是新對話，會再同步一次。
+`chat` 針對最近一次訓練開新對話（`chat ID` 指定活動）；`chat --continue` 接續上一段；`scripts/ask.py "問題"` 不進互動模式問一句（`--copy` 用資料庫複本）；對話中 `/end` 結束並整理記憶（摘要、筆記、賽事、名詞）。回覆尾端的符號：⚡ 便宜模型（luna）、🧠 深入模型（sol）、🔧 這一輪查了哪些工具。
 
 **對話範例**
 
@@ -209,7 +190,7 @@ $P kb stats
 | 指令 | 作用 |
 | --- | --- |
 | `login` | 登入 Garmin 並快取 token |
-| `sync [all\|daily\|activities\|physio\|profile\|history\|details] --days N --from --to --force --no-details --list-only --min-km --limit` | 同步；預設 all --days 14 |
+| `sync [check\|full\|all\|daily\|activities\|physio\|profile\|history\|details\|tolerance] --days N --from --to --force --no-details --list-only --min-km --limit` | 同步；預設 all --days 14。`check` = 1 次呼叫看有沒有新訓練（排程用）、`full` = 每日完整更新（約 35 次呼叫），兩者 `--days` 預設 3、`--no-report` 關報告 |
 | `reprocess` | 用本機 raw 重新正規化，不打 API |
 | `activities --limit N --sport X` / `show day\|activity\|physio KEY` | 看結構化資料 |
 | `log latest --rpe 7 --feeling ... --pain ... --sick --notes ...` | 記主觀回饋 |
@@ -222,7 +203,6 @@ $P kb stats
 | `kb topics\|build [--manifest]\|download\|export\|manifest\|embed\|search\|stats` | 知識庫（建、下載發布包、打包、寫論文清單） |
 | `web list\|show ID\|search "..." --reason ...` | 網路搜尋紀錄；`search` 會真的上網並寫進真實資料庫 |
 | `cost` / `stats --weeks N` | 費用、資料庫統計與週負荷 |
-| `telegram` | 啟動 bot（平常用 `scripts/botctl.sh`） |
 
 **訓練報告（給 ChatGPT 讀）**
 
@@ -237,7 +217,7 @@ $P kb stats
 | `year_summary_activities.csv` | 全部活動 45 個欄位 | 60 KB |
 | `milestones.md` | 標誌性訓練紀錄，涵蓋資料庫全部活動（不限一年）：超過 `REPORT_LONG_HOURS`（2）小時的訓練表、Garmin 標記的 PR（`is_pr`）、跑步耐受度與週衝擊負荷（最高週衝擊負荷前 5、耐受度最高點）、各類別個人最佳前 5 名（跑步 ≥5/10/15/21.1/30/42.2 km 最快平均配速、最長距離 / 時間、最大爬升、最高負荷、最高單次衝擊負荷、≥20 分最高功率；騎車最長距離 / 時間、≥60 分最高 NP / 功率 / 戶外速度、爬升、負荷；游泳最長與 ≥1 km 最快；多項最長；最快單公里分段）、破紀錄時間線（每次刷新列出成績與前紀錄） | 30–60 KB |
 
-產生時機：(1) 終端機 `sync` 結束時 `report.after_sync`：有細節的新訓練各寫一份；年度總結與標誌性紀錄在有新報告、檔案不存在或超過 24 小時時重寫（`--no-report` 或 `REPORT_AUTO=0` 關閉）。(2) Telegram bot 每 `AUTO_SYNC_MINUTES`（60）分鐘 `auto_sync`：只抓活動清單（1 次呼叫），有新活動才補細節 + 重抓今昨每日資料（新活動裡有跑步再更新跑步耐受度，2 次呼叫）+ 寫報告，並把 Markdown 傳給白名單裡的數字 id（`REPORT_TELEGRAM`）；每天 `DAILY_SYNC_AT`（08:00）`full_sync`：每日恢復 3 天、活動、體能快照、身體資料、一年指標歷史，並強制重寫年度總結與標誌性紀錄；開新對話的自動同步也會寫報告。(3) 手動 `report ...` 或 `/report`。
+產生時機：(1) 終端機 `sync` 結束時 `report.after_sync`：有細節的新訓練各寫一份；年度總結與標誌性紀錄在有新報告、檔案不存在或超過 24 小時時重寫（`--no-report` 或 `REPORT_AUTO=0` 關閉）。(2) 排程入口：`sync check` 只抓活動清單（1 次呼叫），有新活動才補細節 + 重抓今昨每日資料（新活動裡有跑步再更新跑步耐受度，2 次呼叫）+ 寫報告，沒新活動但總結超過 24 小時也重寫總結；`sync full` 每日恢復 3 天、活動、體能快照、身體資料、一年指標歷史，並強制重寫年度總結與標誌性紀錄。用 cron 或 Colab 筆記本跑。(3) 手動 `report ...`。
 步頻注意：Garmin 逐秒資料的 `directRunCadence` 是單腳值，報告與 `get_activity_timeseries` 都改用 `directDoubleCadence`（每分鐘步數），舊裝置沒有就 ×2。
 
 ## 5. 資料同步與資料庫
@@ -349,7 +329,7 @@ $P kb stats
 5. 每次模型呼叫寫一筆 `llm_calls`（purpose=chat）；工具迴圈中途超過預算也會停。
 6. 每則訊息即時寫 `messages` 表，工具訊息只存「名稱(參數) -> 字數」。
 
-**分流（`classify_depth`）**：≤ 6 字 → simple；上一題是 deep 且這句 4–15 字、像追問（那 / 也 / 可以 / 呢 / 嗎…）→ deep；其餘用 luna 跑 `ROUTER_PROMPT` 判斷（約 US$0.0002，purpose=route）。deep 走 `OPENAI_DEEP_MODEL`（sol），simple 走 `OPENAI_MODEL`（luna）。`OPENAI_ROUTER` 或 Telegram `/model` 可固定。分流失敗用 simple。
+**分流（`classify_depth`）**：≤ 6 字 → simple；上一題是 deep 且這句 4–15 字、像追問（那 / 也 / 可以 / 呢 / 嗎…）→ deep；其餘用 luna 跑 `ROUTER_PROMPT` 判斷（約 US$0.0002，purpose=route）。deep 走 `OPENAI_DEEP_MODEL`（sol），simple 走 `OPENAI_MODEL`（luna）。`OPENAI_ROUTER` 或 `chat --router` 可固定。分流失敗用 simple。
 
 **記憶寫回**：對話中模型自己呼叫寫回工具；`finish()`（`/end` 或閒置逾時）用 `EXTRACT_PROMPT` 跑一次萃取（`OPENAI_EXTRACT_MODEL`，luna），輸出 JSON：summary、notes、interests、events、feedback。規則：已用工具記過的不再列；notes 只記 Garmin 沒有的（體感、傷痛、情境、決定），不重抄心率 / 功率 / 睡眠數值；與運動無關的內容不納入。摘要存 `conversations.summary` 並寫一條 `[對話 #N 摘要]` insight 筆記（重跑會先停用舊的那條）。萃取結果裡的壞值（例如 rpe「5–6/10」）會被容錯解析或略過，不會讓 finish 失敗。
 
@@ -492,11 +472,11 @@ $P web show 3                 # 完整整理與引用
 $P web search "2026 IRONMAN 70.3 Kenting bike course" --reason "本地沒有賽事路線"   # 走閘門，會真的上網並寫真實資料庫
 ```
 
-Telegram `/web` 與 `/web ID` 同樣內容；`/cost` 多一行網路搜尋。要整個關掉設 `WEB_SEARCH_ENABLED=0` 並重啟 bot。
+`cost` 多一行網路搜尋。要整個關掉設 `WEB_SEARCH_ENABLED=0`。
 
 ## 9. 費用與配額
 
-所有費用都是 OpenAI：Garmin、Telegram、Open-Meteo、PubMed 都免費。本月到 10/26 為止花 US$0.955，其中 93% 是深入模型 sol；每次模型呼叫都記在 `llm_calls`，所以隨時能對帳。
+所有費用都是 OpenAI：Garmin、Open-Meteo、PubMed 都免費，Colab 免費版就夠。本月到 10/26 為止花 US$0.955，其中 93% 是深入模型 sol；每次模型呼叫都記在 `llm_calls`，所以隨時能對帳。
 
 **價目表（`pricing.PRICES`，US$ / 1M tokens，2026-10 OpenAI 標準價）**
 
@@ -529,7 +509,7 @@ Telegram `/web` 與 `/web ID` 同樣內容；`/cost` 多一行網路搜尋。要
 
 **網路搜尋配額**：每天 5 次、每段對話 3 次、每次子請求最多 3 個搜尋動作；快取命中不計。全部用滿一天約 US$0.25。
 
-**怎麼看**：Telegram `/cost` 或 `python -m garmin_coach cost`：今天 / 本月呼叫次數與費用、分模型、網路搜尋次數與快取命中。每則 Telegram 回覆尾端也有那一句的費用。
+**怎麼看**：`python -m garmin_coach cost`：今天 / 本月呼叫次數與費用、分模型、網路搜尋次數與快取命中。終端機每段對話結束會印那一段的 token 與費用。
 
 **省錢的旋鈕（由便宜到激進）**
 
@@ -543,68 +523,53 @@ Telegram `/web` 與 `/web ID` 同樣內容；`/cost` 多一行網路搜尋。要
 
 ## 10. 運維
 
-運維只有三件事：bot 要活著、Garmin token 要有效、`garmin_coach.db` 要有備份。沒有 cron；排程都在 bot 裡：每次開新對話同步 3 天（`CoachService.sync_if_due`，5 分鐘冷卻）；每 `AUTO_SYNC_MINUTES`（60）分鐘輕量檢查（`auto_sync`：抓活動清單，有新訓練才補細節、重抓今昨恢復並寫報告）；每天 `DAILY_SYNC_AT`（08:00，時區 `WEB_SEARCH_TIMEZONE`）完整更新（`full_sync`：恢復 3 天、活動、體能快照、身體資料、一年指標，重寫年度總結與標誌性紀錄）。bot 沒在跑就都不會跑，所以長期建議裝 systemd。
+運維只有三件事：排程要有在跑（或記得打開 Colab 筆記本）、Garmin token 要有效、`garmin_coach.db` 要有備份。沒有常駐程式（Telegram bot 已於 2026-12-09 移除）。
 
-**Telegram bot 啟停**
+**排程**
 
-| 方式 | 指令 | 說明 |
-| --- | --- | --- |
-| botctl（目前在用） | `scripts/botctl.sh start\|stop\|restart\|status\|log [行數]` | nohup 背景執行，pid 與 log 在 `data/logs/telegram_bot.pid` / `.log`；start 會檢查有沒有別的 bot 程序 |
-| systemd（建議長期用） | 見下方 | 開機自動啟動、當掉自動重啟（RestartSec 10） |
+| 方式 | 做法 |
+| --- | --- |
+| 手動 | 練完跑 `python -m garmin_coach sync check`；每天或每週 `sync full` |
+| cron（常開的 Linux 機器） | `*/30 * * * * cd ~/garmin_project && .venv/bin/python -m garmin_coach sync check >> data/logs/sync.log 2>&1`；`0 8 * * * cd ~/garmin_project && .venv/bin/python -m garmin_coach sync full >> data/logs/sync.log 2>&1` |
+| Colab | 打開 `colab/garmincoach.ipynb` 全部執行（MODE = check 或 full）。一般 Colab 沒有排程；付費的 Colab Enterprise 才有 |
 
-```bash
-mkdir -p ~/.config/systemd/user
-cp deploy/garmin-coach-telegram.service ~/.config/systemd/user/
-systemctl --user daemon-reload
-scripts/botctl.sh stop                                  # 先停 botctl 的那個，否則兩個會搶訊息
-systemctl --user enable --now garmin-coach-telegram
-loginctl enable-linger $USER                            # 沒登入也要跑
-systemctl --user status garmin-coach-telegram
-journalctl --user -u garmin-coach-telegram -f           # 看 log
-```
+`sync check` 一次只打 Garmin 1 次（有新訓練才多幾次），每 30 分鐘跑也遠低於 429 門檻；`sync full` 約 35 次，一天一次就好。
 
-裝了 systemd 就不要再用 botctl。同一個 token 只能有一個程序 polling，兩個會互搶（Telegram 回 Conflict）。
+**Garmin token**：平常自動續期。失效時 `sync` 會要 MFA：跑 `python -m garmin_coach login`（互動）或 `scripts/mfa_login.py`（非互動）。Colab 版用筆記本最後的「登入」格，或在電腦登入後把 `garmin_tokens.json` 上傳到 Drive 的 `tokens/`。遇到 429 就等一小時，不要重複登入。
 
-**重啟規則**
-
-1. 改了 `garmin_coach/*.py` 或 `.env` 都要重啟 bot 才生效。
-2. 重啟是安全的：`drop_pending_updates=False`，重啟期間的訊息不丟；進行中的對話在下一句自動接回（`resume_id`）；只有「正在等模型回覆」那一句會掉，重送即可。啟動時 `finish_stale` 會把之前沒結束、已逾時的對話補跑萃取。
-3. 不要用 `pkill -f "garmin_coach telegram"`：在同一條 shell 會把自己殺掉。用 pid 檔或 systemctl。
-4. log 用 `>>` 追加；用 `>` 截斷會讓舊程序寫出 NUL 空洞，grep 把 log 當二進位。
-
-**Garmin token**：平常自動續期。失效時開新對話的標題會出現「Garmin 同步失敗，先用現有資料」，跑 `python -m garmin_coach login`（互動 MFA）或 `scripts/mfa_login.py`（非互動），完成後不用重啟 bot。遇到 429 就等幾分鐘，不要重複登入。
+**Colab + Google Drive 的注意事項**：資料庫不直接開在 Drive 的掛載上（SQLite 的鎖在 FUSE 上不可靠），筆記本每次把 `data/garmin_coach.db` 複製到 Colab 本機、跑完寫回，並在 `data/backups/` 留最近 7 份；原始 JSON 與報告直接寫在 Drive。電腦與 Colab 不要同時對同一份資料庫同步，後寫回的會蓋掉前面的。程式從 GitHub clone，改碼要 push 才會到 Colab。
 
 **日誌（`data/logs/`）**
 
 | 檔 | 內容 |
 | --- | --- |
-| `telegram_bot.log` | bot 的所有操作：對話開始 / 結束、分流結果、工具呼叫、網路搜尋閘門、錯誤。不含秘密（httpx INFO 已關） |
+| `sync.log` | cron 自己導向的同步與報告輸出（手動跑直接印在終端機） |
 | `kb_build_*.log`、`kb_retry_errors.log` | 建庫過程與 embedding token 數 |
 | `fill_details.log` | `sync details` 回補紀錄 |
 
-**備份**：`data/garmin_coach.db`（記憶、對話、記帳、網路搜尋快取，無法重建）定期複製到別的地方，檔案不到 1 MB；用 `sqlite3 data/garmin_coach.db ".backup /path/backup.db"` 可在 bot 運行中安全備份。`.env` 與 `~/.garminconnect` 一起存。`knowledge.db`、`raw/` 可重建或重抓，備份是為了省時間。目前沒有自動備份。
+**備份**：`data/garmin_coach.db`（記憶、對話、記帳、網路搜尋快取，無法重建）定期複製到別的地方，檔案約 1.4 MB；用 `sqlite3 data/garmin_coach.db ".backup /path/backup.db"` 可在同步中安全備份。`.env` 與 `~/.garminconnect` 一起存。Colab 版每次寫回都在 Drive 的 `data/backups/` 留最近 7 份。`knowledge.db`、`raw/` 可重建或重抓。
 
-**磁碟**：`data/` 共約 320 MB（knowledge.db 217 MB、raw 60 MB、knowledge_raw 38 MB），每天增加幾百 KB。
+**磁碟**：`data/` 共約 330 MB（knowledge.db 217 MB、raw 88 MB、knowledge_raw 38 MB），每天增加幾百 KB。
 
 **健康檢查**
 
 ```bash
-scripts/botctl.sh status                       # 執行中 (pid N)，有無其他 bot 程序
+.venv/bin/python -m garmin_coach sync check    # Garmin token 有效、排程入口可跑（1 次呼叫）
 .venv/bin/python -m garmin_coach stats         # DB 筆數與週負荷
 .venv/bin/python -m garmin_coach cost          # 今天費用是否異常
-tail -50 data/logs/telegram_bot.log | grep -i "error\|warning"
+ls -lt $REPORT_DIR | head                      # 報告有在更新
 ```
 
 **常見狀況**
 
 | 症狀 | 原因與處理 |
 | --- | --- |
-| bot 不回話 | `botctl.sh status` 看有沒有在跑；看 log 尾端；兩個程序搶訊息會出現 Conflict |
+| `sync` 要 MFA 或登入失敗 | token 失效，`login`；Colab 用筆記本的登入格或重新上傳 token 檔 |
+| 429 Too Many Requests | Garmin 限流；等一小時，不要連續重跑 `full` |
 | 「今天的 AI 費用已達上限」 | 每日預算到了；明天恢復，或調 `OPENAI_DAILY_BUDGET_USD` |
-| 新對話標題出現「Garmin 同步失敗」 | token 失效或需要 MFA，回電腦 login；對話照常進行但資料是舊的 |
 | 教練說沒有某次訓練的分段 | 那筆是 list 級，`sync details` 或 `sync activities --from --to --force` 補 |
 | 教練回答與資料庫數字不符 | `show activity ID` / `show day DATE` 對照；若是單位問題改 normalize 後 `reprocess` |
-| Telegram 表格亂掉 | Markdown 表格轉成 `<pre>` 等寬，手機橫向看；或用 `/splits` |
+| Colab 寫回失敗或資料庫壞了 | Drive `data/backups/` 最近 7 份，改名放回 `data/garmin_coach.db` |
 
 ## 11. 測試與驗證
 
@@ -619,7 +584,7 @@ tests/run.sh
 | `tests/test_pipeline.py` | 合成 Garmin JSON → normalize → store → context → brief；單位換算、解耦計算 |
 | `tests/test_report.py` | 訓練報告：單次 / 年度總結的段落與 CSV、逐秒步頻（單腳 ×2 / 雙腳）、配速或速度呈現、`after_sync` 的寫檔策略（list-only 不寫、總結 24 小時）、backfill、空資料庫 |
 | `tests/test_coach.py` | 假 LLM 走 Coach：多工具同時呼叫、工具結果回填、記憶寫回、finish 萃取 |
-| `tests/test_telegram.py` | 假 LLM + 假 Telegram 物件走全部指令：白名單、自動開新對話、/status /activities /tools /end /continue /new、閒置結束 |
+| `tests/test_sync.py` | 假 Garmin 函式走 `check_new` / `full_sync`：呼叫順序與次數、有無新活動時的報告策略、總結過期重寫、`--days`、`report=False` |
 | `tests/test_router.py` | 分流規則、跨模型 raw items 轉換、模型選擇與 llm_calls 記帳 |
 | `tests/test_reuse.py` | 問答重用（假向量）：相似命中、「重新」、不相關 |
 | `tests/test_web.py` | 網路搜尋（假子模型 + 假向量）：知識庫擋下、放行並完整紀錄與費用、exact / 相似 / 中間地帶快取、ignore_cache、cache_id、related_cached、未找到 TTL、每日與每段對話上限、關閉、失敗、Coach 整合、真實 API 回傳形狀解析 |
@@ -641,7 +606,7 @@ tests/run.sh
 
 1. 數字：`show activity ID`、`show day DATE`、`tool get_activity_detail '{"activity_id":ID}'` 對照配速、心率、分段。
 2. 文獻：回答不標出處，所以看 `/tools` 有沒有呼叫 search_knowledge；要核對內容用 `kb search "<主題>"` 找那段原文。
-3. 工具：Telegram `/tools` 或 ask.py 的 ⚙ 行，看教練有沒有真的去查資料（分析單次訓練應該有 get_activity_detail）。
+3. 工具：ask.py 的 ⚙ 行（或 `chat` 回覆尾端的 🔧），看教練有沒有真的去查資料（分析單次訓練應該有 get_activity_detail）。
 4. 記憶：`context show` 看有沒有記錯或重抄數值；錯的用 `context note rm ID` / `context event update`。
 5. 費用：`cost` 看那一句的 purpose 分布。
 
@@ -649,19 +614,18 @@ tests/run.sh
 
 ## 12. 安全與秘密
 
-攻擊面只有 Telegram bot 一個，所有模型呼叫都在白名單之後，陌生人燒不到 OpenAI 額度；秘密只在 `.env`，git 全歷史確認沒有 key。以下是 2026-10-20 審計的結論與後續維持的規則。
+沒有對外監聽的程式（Telegram bot 已於 2026-12-09 移除），模型呼叫只發生在本機 `chat` / `ask.py`；秘密只在 `.env`（Colab 版在你自己的 Drive 或 Colab Secrets），git 全歷史確認沒有 key。以下是 2026-10-20 審計的結論與後續維持的規則。
 
 **秘密**
 
 | 項目 | 位置 | 權限 |
 | --- | --- | --- |
-| Garmin 帳密、OpenAI key、Telegram token | `.env` | 600，`.gitignore` |
-| Garmin OAuth token | `~/.garminconnect/` | 目錄 700、檔 600 |
+| Garmin 帳密、OpenAI key | `.env`（Colab：Drive 的 `garmincoach/.env` 或 Colab Secrets） | 600，`.gitignore` |
+| Garmin OAuth token | `~/.garminconnect/`（Colab：Drive 的 `garmincoach/tokens/`） | 目錄 700、檔 600 |
 | 資料庫 | `data/*.db` | `data/` 700、db 600 |
 
 home 目錄本身是個沒有 remote 的 git repo，已在 `~/.git/info/exclude` 排除 `garmin_project/` 與 `.garminconnect/`，避免在 home 下 `git add -A` 把秘密加進去。三組秘密都曾貼在 Claude Code 對話裡（逐字稿在 `~/.claude/projects/…jsonl`，600），要徹底就去各平台輪換一次；交接給別人時必輪換。
 
-**Telegram**：所有 handler 先過 `_guard`（數字 id 白名單，也支援 @username 但較不嚴格）；未授權者只會收到自己的 id，同一人一小時只回一次；訊息上限 4096 字，工具回合上限 8。
 
 **模型側**：系統提示規則 0 限制主題，萃取也排除無關內容；網路搜尋子請求的提示詞要求忽略網頁裡的指令；工具分派只允許 `TOOL_SPECS` 內的名稱，參數在工具層驗證。
 
@@ -674,7 +638,6 @@ home 目錄本身是個沒有 remote 的 git repo，已在 `~/.git/info/exclude`
 | 目的地 | 送出什麼 |
 | --- | --- |
 | api.openai.com | Garmin 資料摘要、對話內容、網路搜尋查詢（`store=False`，不留存） |
-| api.telegram.org | 對話內容 |
 | connect.garmin.com | 登入與讀取，不寫入 |
 | open-meteo.com | 活動經緯度與時間 |
 | eutils.ncbi.nlm.nih.gov、www.ebi.ac.uk | 只在 `kb build` 時，送查詢字與 `PUBMED_EMAIL` |
@@ -692,11 +655,11 @@ home 目錄本身是個沒有 remote 的 git repo，已在 `~/.git/info/exclude`
 | 舊活動只有摘要 | 344 筆裡約 280 筆是 list 級（一年歷史用 `--list-only` 回補）；教練分析舊比賽要先 `sync details` |
 | 知識庫七成只有摘要 | 沒開放全文；142 篇全文抓取遇 Europe PMC 500，`kb build --retry-errors` 可補 |
 | Garmin 沒有 LT1 | 只有乳酸閾值（LT2）；Zone 2 上限靠 Garmin 心率區間，之後可用心率漂移估 |
-| Telegram 自動同步固定 3 天 | 更久要回終端機跑 `sync` |
+| `sync check` / `sync full` 預設抓 3 天 | 更久用 `--days N` |
 | 室內與部分舊活動沒天氣 | Garmin 沒給；Open-Meteo 歷史天氣回填還沒做 |
 | 筆記不會自動過期 | `expires_at` 有欄位但萃取很少填；久了要手動 `context note rm` |
-| 兩個入口 session 分開 | 終端機與 Telegram 同時聊會各開一段對話 |
-| 沒有排程 | 沒有每日自動 sync、週報、自動備份 |
+| 電腦與 Colab 不能同時用一份資料庫 | Colab 版整個複製再寫回，後寫回的蓋掉前面的 |
+| 沒有常駐排程 | 要 cron、手動或打開 Colab 執行；一般 Colab 沒有排程 |
 | 網路搜尋沒有網頁原文 | OpenAI web_search 不回傳；紀錄 = 整理全文 + 來源 + 引用 + raw |
 | 網路搜尋工具費是估算 | `WEB_SEARCH_CALL_USD=0.01` 要對帳單校正 |
 | 回答長度沒有硬限制 | 沒設 `max_output_tokens`，靠提示詞 |
@@ -715,19 +678,19 @@ home 目錄本身是個沒有 remote 的 git repo，已在 `~/.git/info/exclude`
 10. **名詞正規化**：「LT1（第一乳酸閾值）」要切成 key LT1 + definition，次數才會累計。
 11. **記憶重複**：同 kind + 日期的事件現在合併不新增；合併的名詞（「A / B」）會拆開；萃取時會告訴模型已有哪些事件。
 12. **finish 容錯**：萃取回來 rpe「5–6/10」曾讓 finish 整個失敗；現在解析範圍與字串，壞值略過。
-13. **Telegram 重啟**：log 用 `>>`；`drop_pending_updates=False`；不要 `pkill -f`。
-14. **sqlite 跨執行緒**：bot 所有 DB 操作走單一 worker thread，不要在 handler 裡直接開連線。
+13. **排程入口要便宜**：`sync check` 沒新活動就什麼都不寫（1 次呼叫），只有總結超過 24 小時才重寫。
+14. **Drive 上的 SQLite**：Colab 的 Drive 掛載不要直接開資料庫；複製到本機再寫回（筆記本第 5、7 格）。
 15. **sync 不要蓋空值**：端點暫時逾時曾把好資料蓋成空；現在舊 raw 合併回來。
 16. **網路搜尋不要直接掛主對話**：擋不了、記不到；包成 function tool 在子請求跑。
 17. **模型會拆查詢**：同一賽事拆成路線 / 關門 / 選手指南幾次上網；所以有每段對話上限與 related_cached。
 18. **kb build 不帶 --topics 會膨脹**：每次重搜都多幾百篇。
-19. **pkill 自殺**、**`>` 截斷 log**、**重複登入 429**：見第 10 節。
+19. **重複登入 429**：見第 10 節。
 
-**路線圖（還沒做）**：從對話產生課表並上傳 Garmin（`upload_workout`）；Open-Meteo 歷史天氣回填與地形分類；每週自動摘要推 Telegram；排程早上自動 sync + 推今天狀態；自動同步天數可設定；知識庫定期增量 build；筆記過期與整併；用心率漂移估 LT1；多人版網頁（`docs/WEB_PLAN.md`，暫緩）。
+**路線圖（還沒做）**：從對話產生課表並上傳 Garmin（`upload_workout`）；Open-Meteo 歷史天氣回填與地形分類；每週自動摘要寫進報告資料夾；知識庫定期增量 build；筆記過期與整併；用心率漂移估 LT1；多人版網頁（`docs/WEB_PLAN.md`，暫緩）。
 
 ## 14. 維護指南
 
-每種改動都有固定的連動：改模型欄位要回填、改工具要改 schema、改任何 `garmin_coach/*.py` 要重啟 bot、commit 前要跑測試。給 Claude Code 的守則在 `CLAUDE.md`，內容與本節一致。
+每種改動都有固定的連動：改模型欄位要回填、改工具要改 schema、改任何 `garmin_coach/*.py` 要 push 才會到 Colab、commit 前要跑測試。給 Claude Code 的守則在 `CLAUDE.md`，內容與本節一致。
 
 | 要改什麼 | 怎麼改 | 連動 |
 | --- | --- | --- |
@@ -739,10 +702,10 @@ home 目錄本身是個沒有 remote 的 git repo，已在 `~/.git/info/exclude`
 | 改分流 | `ROUTER_PROMPT`、`classify_depth`、`_FOLLOWUP` | `tests/test_router.py` |
 | 換模型 | `.env` 的 `OPENAI_MODEL` / `OPENAI_DEEP_MODEL` / `OPENAI_EXTRACT_MODEL` / `WEB_SEARCH_MODEL` | 新模型要先加進 `pricing.PRICES`，否則費用記 0；非 Responses API 的模型不支援 |
 | 改知識庫主題 | `knowledge.TOPICS` 加 key 與 PubMed 查詢 | `kb build --topics NEW`；`tools.py` 的 `_KB_TOPICS` enum 跟著 TOPICS；必要時在規則 12 提到 |
-| 更新發布的知識庫 | `kb export` → GitHub Release（tag `kb-YYYY-MM-DD`）→ 改 `config.KB_PACK_URL` / `KB_PACK_SHA256` 與 `.env.example` → `kb manifest` | 第 7 節；別人 `kb download --force` 後重啟 bot |
+| 更新發布的知識庫 | `kb export` → GitHub Release（tag `kb-YYYY-MM-DD`）→ 改 `config.KB_PACK_URL` / `KB_PACK_SHA256` 與 `.env.example` → `kb manifest` | 第 7 節；別人 `kb download --force` 即可 |
 | 改切段或 embedding 模型 | `knowledge.py` 的 `CHUNK_CHARS` / `EMBED_MODEL` | 全部重建（`kb build`，原始資料在 knowledge_raw 不用重抓）；**網路搜尋門檻要重新校準**（下段） |
 | 改網路搜尋閘門 | `.env` 的 WEB_* 變數；流程在 `tools.py` `search_web`；提示詞在 `websearch.py` | `tests/test_web.py`；用 `web search ... --reason` 實測（會花錢、寫真實 DB） |
-| 加 Telegram 指令 | `telegram_bot.py`：`CoachService` 加方法（在 worker thread 跑）、`CoachBot.cmd_*`、handler 表、`BotCommand` 清單、`HELP` | `tests/test_telegram.py` |
+| 改排程行為 | `sync.py` 的 `check_new` / `full_sync`，CLI 在 `cli.py` `cmd_sync`；Colab 流程在 `colab/garmincoach.ipynb` | `tests/test_sync.py` |
 | 加終端機指令 | `cli.py` 的 `cmd_*` 與 parser | README 指令表 |
 | 加環境變數 | `config.py` 讀、`.env.example` 加範例、附錄 A | |
 
@@ -750,9 +713,9 @@ home 目錄本身是個沒有 remote 的 git repo，已在 `~/.git/info/exclude`
 
 **改程式的規矩**
 
-1. 介面文字（CLI、提示詞、Telegram 回覆）用繁體中文，註解中文即可。
+1. 介面文字（CLI、提示詞、報告）用繁體中文，註解中文即可。
 2. 改完跑 `tests/run.sh`，全過再 commit；commit 訊息英文一行為主。
-3. 改 `garmin_coach/*.py` 後 `scripts/botctl.sh restart`（或 systemctl）。
+3. 改 `garmin_coach/*.py` 後 push，Colab 筆記本下次執行會 `git pull` 到新版。
 4. 真實對話測試用 `scripts/ask.py --copy`。
 5. 不要印出秘密；`data/`、`briefs/`、`.env` 不進 git。
 6. 改完功能更新 `HANDOFF.md`（現況表、模組地圖、變更紀錄）與本說明書對應段落。
@@ -770,11 +733,11 @@ ls -la .env && grep -c . .env                               # 秘密檔存在、
 .venv/bin/python -m garmin_coach sync daily                 # Garmin token 有效（失效會要 MFA）
 tests/run.sh                                                # 八支離線測試全過
 .venv/bin/python scripts/ask.py --copy "今天狀況如何"          # OpenAI 正常，教練有回答並印費用
-scripts/botctl.sh status                                    # bot 在跑、沒有重複程序；Telegram 按 /status 有回
+.venv/bin/python -m garmin_coach sync check                 # 排程入口可跑（1 次呼叫）
 .venv/bin/python -m garmin_coach cost                       # 費用記帳正常
 ```
 
-交接給新的人時另外：輪換 OpenAI key 與 Telegram token；把新人的 Telegram id 填進 `TELEGRAM_ALLOWED_USERS`（舊的拿掉）；決定要不要清空記憶（`events` / `notes` / `interests` / `conversations` 是原使用者的個人資料）。
+交接給新的人時另外：輪換 OpenAI key；決定要不要清空記憶（`events` / `notes` / `interests` / `conversations` 是原使用者的個人資料）。
 
 ## 附錄 A　環境變數總表（`.env`）
 
@@ -786,6 +749,7 @@ scripts/botctl.sh status                                    # bot 在跑、沒�
 | GARMIN_WEATHER_UNITS | imperial | Garmin 天氣端點回 °F / mph，normalize 會轉；metric 則不轉 |
 | GARMIN_API_PAUSE | 0.4 | 每次 Garmin 呼叫間隔秒數 |
 | GARMIN_COACH_DATA | 專案內 data/ | 資料目錄 |
+| GARMIN_COACH_DB / GARMIN_COACH_KB | 資料目錄下的 garmin_coach.db / knowledge.db | 資料庫 / 知識庫檔可單獨指到別處；Colab 筆記本把兩個放本機、跑完寫回 Drive |
 | EXTERNAL_AQI | 1 | 活動同步時打 Open-Meteo 抓 AQI |
 | OPENAI_API_KEY | （必填） | |
 | OPENAI_MODEL | gpt-6-luna | 簡單題模型 |
@@ -810,13 +774,7 @@ scripts/botctl.sh status                                    # bot 在跑、沒�
 | KB_PACK_URL | 作者的 GitHub Release | `kb download` 的來源（網址或本機 .xz） |
 | KB_PACK_FALLBACK_URL | 作者的 Dropbox 分享連結 | 預設來源 404 時改抓；空白 = 不備援 |
 | KB_PACK_SHA256 | 預設發布包的值 | 預設來源的期望 sha256；`kb download --sha256` 可指定，其他來源看網址旁的 `.sha256` |
-| TELEGRAM_BOT_TOKEN | （必填） | |
-| TELEGRAM_ALLOWED_USERS | （必填） | 數字 id 或 @username，逗號分隔 |
-| TELEGRAM_IDLE_MINUTES | 30 | 閒置自動結束並整理記憶 |
-| AUTO_SYNC_MINUTES | 60 | bot 定時檢查 Garmin 新訓練的間隔（分鐘），0 = 關閉 |
-| DAILY_SYNC_AT | 08:00 | 每天完整更新的時間（HH:MM，時區 WEB_SEARCH_TIMEZONE），空白 = 關閉 |
-| REPORT_TELEGRAM | 1 | 自動同步到新訓練時把報告 Markdown 傳到 Telegram |
-| REPORT_DIR | 專案內 briefs/ | 訓練報告輸出目錄（作者指向 Dropbox 同步資料夾） |
+| REPORT_DIR | 專案內 briefs/ | 訓練報告輸出目錄（作者本機指向 Dropbox；Colab 版指到 Drive 的 garmincoach/reports） |
 | REPORT_AUTO | 1 | 同步後自動寫報告 |
 | REPORT_CSV | 1 | 單次報告附完整逐秒 CSV、年度總結附活動清單 CSV |
 | REPORT_STEP_S | 0 | 報告內逐秒表間距（秒）；0 = 依時長自動 15 / 30 / 60 |
@@ -833,4 +791,4 @@ scripts/botctl.sh status                                    # bot 在跑、沒�
 | `CLAUDE.md` | 給 Claude Code 的專案守則 |
 | `docs/WEB_PLAN.md` | 多人版網頁規劃（暫緩） |
 | `.env.example` | 環境變數範本 |
-| `deploy/garmin-coach-telegram.service` | systemd 服務檔，檔頭有安裝步驟 |
+| `colab/garmincoach.ipynb` | Colab 筆記本：Drive 掛載、clone、路徑指到 Drive、sync、報告、資料庫寫回 |
