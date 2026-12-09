@@ -697,7 +697,7 @@ home 目錄本身是個沒有 remote 的 git repo，已在 `~/.git/info/exclude`
 | 加一個 Garmin 欄位 | `models.py` 加欄位 → `normalize.py` 從 raw 取值 | `Store` 啟動自動 ALTER；`python -m garmin_coach reprocess` 回填舊資料；要給教練用就在 `tools.py` 對應工具加進回傳 |
 | 改解析或單位 | `normalize.py` | `reprocess`（不打 API）；`tests/test_pipeline.py` 有單位測試 |
 | 加一個 AI 工具 | `tools.py` 加方法 + `TOOL_SPECS` 加 schema（用 `_p()` 寫參數） | 參數驗證放工具層；回傳要短（費用 75% 是工具回傳）；必要時在 `SYSTEM_PROMPT` 加何時用；`tests/test_coach.py` 加案例 |
-| 改教練行為 | `coach.py` 的 `SYSTEM_PROMPT`（規則編號沿用） | 用 `scripts/ask.py --copy` 比較改前後；重啟 bot |
+| 改教練行為 | `coach.py` 的 `SYSTEM_PROMPT`（規則編號沿用） | 用 `scripts/ask.py --copy` 比較改前後 |
 | 改萃取內容 | `EXTRACT_PROMPT`、`Coach.finish()` 的容錯解析 | `tests/test_coach.py` |
 | 改分流 | `ROUTER_PROMPT`、`classify_depth`、`_FOLLOWUP` | `tests/test_router.py` |
 | 換模型 | `.env` 的 `OPENAI_MODEL` / `OPENAI_DEEP_MODEL` / `OPENAI_EXTRACT_MODEL` / `WEB_SEARCH_MODEL` | 新模型要先加進 `pricing.PRICES`，否則費用記 0；非 Responses API 的模型不支援 |
