@@ -261,7 +261,7 @@ def athlete_baseline(store: Store, sport: Optional[str] = None, zone_time: Optio
 def _context_section(store: Store, today: date, full_notes: bool = True) -> list[str]:
     ctx = Context(store)
     snap = ctx.snapshot(today)
-    lines = ["## 個人情境（教練記憶）", ""]
+    lines = ["## 個人情境", ""]
     prof = ctx.get_profile()
     free = {k: v for k, v in prof.items() if k not in ("devices", "garmin_body", "hr_zones", "latest_weight", "power_zones", "sleep_window", "home_location")}
     if free:
@@ -272,7 +272,7 @@ def _context_section(store: Store, today: date, full_notes: bool = True) -> list
         lines.append(f"- [{e['kind']}] {e['title']} {e.get('start_date') or ''}~{e.get('end_date') or ''} {e.get('notes') or ''}")
     notes = ctx.list_notes(limit=200 if full_notes else 30)
     if notes:
-        lines += ["", "教練筆記（對話中記下、Garmin 沒有的資訊；新的在前）：", ""]
+        lines += ["", "筆記（Garmin 沒有的資訊；新的在前）：", ""]
         lines += [f"- [{n['category']} {n['created_at'][:10]}] {n['content']}" for n in notes]
     if snap.get("interests"):
         lines += ["", "我常問的主題：" + ", ".join(f"{i['term']}(x{i['count']})" + (f"＝{i['definition']}" if i.get("definition") else "") for i in snap["interests"])]

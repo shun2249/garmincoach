@@ -11,7 +11,6 @@ from garmin_coach import config
 from garmin_coach.normalize import normalize_daily, normalize_activity, normalize_physio, compute_decoupling
 from garmin_coach.store import Store
 from garmin_coach.context import Context
-from garmin_coach.brief import build_brief, to_markdown
 from garmin_coach.models import SessionFeedback
 import sqlite3; print("sqlite", sqlite3.sqlite_version)
 
@@ -140,11 +139,4 @@ with Store(dbp) as store:
     assert snap["upcoming_races"][0]["days_to_go"] == 62 and snap["interests"][0] == {"term": "400m 配速", "count": 3, "definition": None}
     assert snap["interests"][1]["definition"].startswith("第一")
     print("context ok", store.counts())
-
-    b = build_brief(store, 20001)
-    md = to_markdown(b)
-    assert "Pa:Hr" in md and "台北馬拉松" in md and "400m 配速(x3)" in md and "左腳踝" in md and "AQI (US): 42" in md
-    assert b["recent_sessions"][0]["activity_id"] == 19999
-    json.dumps(b, ensure_ascii=False, default=str)
-    open(_tmp("TEST_MD", ".md"), "w").write(md)
 print("ALL OK")

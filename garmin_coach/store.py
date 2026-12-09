@@ -104,63 +104,6 @@ CREATE TABLE IF NOT EXISTS metric_history (
     extra TEXT,
     PRIMARY KEY (date, metric)
 );
-CREATE TABLE IF NOT EXISTS conversations (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    activity_id INTEGER,
-    started_at TEXT,
-    model TEXT,
-    summary TEXT
-);
-CREATE TABLE IF NOT EXISTS llm_calls (          -- 每一次模型呼叫的用量與費用（預算控管、審計用）
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    conversation_id INTEGER,
-    ts TEXT,
-    model TEXT,
-    purpose TEXT,                                 -- chat / extract
-    input INTEGER, cached_input INTEGER, output INTEGER,
-    cost_usd REAL
-);
-CREATE INDEX IF NOT EXISTS idx_llm_calls_ts ON llm_calls(ts);
-CREATE TABLE IF NOT EXISTS qa_cache (           -- 深入題的問答快取（問題向量 + 回答），供相似問題重用
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    conversation_id INTEGER,
-    ts TEXT,
-    question TEXT NOT NULL,
-    answer TEXT NOT NULL,
-    model TEXT,
-    depth TEXT,                                   -- deep（新鮮回答）/ reuse（更新過的回答）
-    embedding BLOB
-);
-CREATE TABLE IF NOT EXISTS web_searches (       -- 網路搜尋（OpenAI web_search）完整紀錄 + 快取（websearch.py）
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    ts TEXT,
-    conversation_id INTEGER,
-    query TEXT NOT NULL,
-    query_norm TEXT,
-    reason TEXT,                                  -- 模型說明為什麼本地資料沒有
-    status TEXT,                                  -- done / denied / failed
-    deny_reason TEXT,
-    kb_max_sim REAL,                              -- 查詢與論文知識庫的最高相似度（閘門依據）
-    kb_judged TEXT,                               -- 閘門判斷：covered / not_covered / skip（低於 floor）
-    model TEXT,
-    summary TEXT,                                 -- 子模型整理的完整結果（事實 + 來源），之後重用
-    searches TEXT,                                -- JSON：實際執行的搜尋（查詢字串、來源 URL、開啟的頁面）
-    citations TEXT,                               -- JSON：結果引用的 URL/標題
-    raw TEXT,                                     -- JSON：API 回傳的原始 output 項目（完整紀錄）
-    input INTEGER, cached_input INTEGER, output INTEGER, calls INTEGER, cost_usd REAL,
-    embedding BLOB,                               -- 查詢向量（找相近的舊查詢）
-    hits INTEGER DEFAULT 0,                       -- 被重用幾次
-    last_used TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_web_searches_ts ON web_searches(ts);
-CREATE TABLE IF NOT EXISTS messages (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    conversation_id INTEGER NOT NULL,
-    role TEXT NOT NULL,
-    content TEXT,
-    tool_calls TEXT,
-    created_at TEXT
-);
 """
 
 
@@ -193,8 +136,6 @@ class Store:
                 if k not in existing:
                     cur.execute(f'ALTER TABLE "{table}" ADD COLUMN "{k}" {t}')
         cur.executescript(CONTEXT_DDL)
-        if "usage" not in {r["name"] for r in cur.execute("PRAGMA table_info(conversations)")}:
-            cur.execute("ALTER TABLE conversations ADD COLUMN usage TEXT")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_activities_start ON activities(start_time)")
         self.conn.commit()
 
@@ -336,6 +277,6 @@ class Store:
 
     def counts(self) -> dict[str, int]:
         out = {}
-        for t in list(TABLES) + ["metric_history", "events", "notes", "interests", "conversations"]:
+        for t in list(TABLES) + ["metric_history", "events", "notes", "interests"]:
             out[t] = self.conn.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0]
         return out

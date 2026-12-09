@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import Any, Optional
 
 from . import config
-from .brief import build_brief, to_markdown
 from .context import EVENT_KINDS, NOTE_CATEGORIES, Context
 from .models import SessionFeedback, fmt_duration, fmt_pace
 from .store import Store
@@ -135,28 +134,11 @@ def cmd_log(args: argparse.Namespace) -> None:
         _print_json(store.get_feedback(aid).model_dump(mode="json"))
 
 
-def cmd_brief(args: argparse.Namespace) -> None:
-    config.ensure_dirs()
-    with Store() as store:
-        aid = None if args.activity_id in (None, "latest") else int(args.activity_id)
-        b = build_brief(store, aid, trend_days=args.trend_days)
-    if args.json:
-        text = json.dumps(b, ensure_ascii=False, indent=2, default=str)
-    else:
-        text = to_markdown(b)
-    if args.out or args.save:
-        out = Path(args.out) if args.out else config.BRIEF_DIR / f"{b['session']['activity_id']}.{'json' if args.json else 'md'}"
-        out.write_text(text, encoding="utf-8")
-        print(f"已寫入 {out}")
-    else:
-        print(text)
-
-
 def cmd_report(args: argparse.Namespace) -> None:
-    """給 ChatGPT 讀的 Markdown 報告（report.py）。預設寫到 REPORT_DIR（建議指向 Dropbox）。"""
+    """給 ChatGPT 讀的 Markdown 報告（report.py）。預設寫到 REPORT_DIR（Dropbox 或 Google Drive 同步資料夾）。"""
     from . import report as R
-    out = Path(args.out).expanduser() if args.out else None
-    with_csv = None if not args.no_csv else False
+    out = Path(args.out).expanduser() if getattr(args, "out", None) else None        # dir 子指令沒有這兩個參數
+    with_csv = None if not getattr(args, "no_csv", False) else False
     with Store() as store:
         if args.report_cmd == "dir":
             print(out or config.REPORT_DIR)
@@ -224,146 +206,6 @@ def cmd_context(args: argparse.Namespace) -> None:
                 print(f"{i['term']:<20} x{i['count']:<3} 最近 {i['last_seen'][:10]}  {i['definition'] or ''}")
 
 
-def cost_text(store: Store) -> str:
-    """今天 / 本月的 OpenAI 費用（llm_calls）與網路搜尋次數。"""
-    from .websearch import WebCache
-    c = store.conn
-    today = date.today().isoformat(); month = today[:7]
-
-    def q(where: str, arg: str) -> tuple[int, float]:
-        r = c.execute(f"SELECT COUNT(*), COALESCE(SUM(cost_usd),0) FROM llm_calls WHERE {where}", (arg,)).fetchone()
-        return int(r[0]), float(r[1])
-    n_t, c_t = q("ts >= ?", today); n_m, c_m = q("ts >= ?", month + "-01")
-    budget = config.OPENAI_DAILY_BUDGET_USD
-    lines = [f"今天：{n_t} 次呼叫，US${c_t:.3f}" + (f"（上限 US${budget:.2f}）" if budget else ""),
-             f"本月：{n_m} 次呼叫，US${c_m:.3f}"]
-    for row in c.execute("SELECT model, COUNT(*), COALESCE(SUM(cost_usd),0) FROM llm_calls WHERE ts >= ? GROUP BY model", (month + "-01",)):
-        lines.append(f"  {row[0]}: {row[1]} 次, US${row[2]:.3f}")
-    wc = WebCache(store)
-    wt, wct, wh_t = wc.stats(today); wm, wcm, wh_m = wc.stats(month + "-01")
-    lines.append(f"網路搜尋：今天 {wt} 次（上限 {config.WEB_SEARCH_DAILY_MAX}）US${wct:.3f}、快取命中 {wh_t}；本月 {wm} 次 US${wcm:.3f}、命中 {wh_m}（已含在上面）")
-    lines.append("（只含對話、萃取、分流、網路搜尋；知識庫 embedding 另計，見 data/logs）")
-    return "\n".join(lines)
-
-
-def web_text(store: Store, arg: Optional[str] = None) -> str:
-    """列最近的網路搜尋紀錄；給 id 看某一筆完整內容。"""
-    from .websearch import WebCache
-    wc = WebCache(store)
-    if arg and arg.strip().isdigit():
-        r = wc.get(int(arg))
-        if not r:
-            return f"找不到網路快取 #{arg}"
-        cites = json.loads(r.get("citations") or "[]")
-        return (f"#{r['id']} {r['ts'][:16]}  {r['query']}\n理由：{r.get('reason') or ''}\n"
-                f"知識庫相似度 {r.get('kb_max_sim')}（{r.get('kb_judged')}）  搜尋 {r.get('calls')} 次  US${r.get('cost_usd') or 0:.4f}  重用 {r.get('hits')} 次\n\n"
-                f"{r.get('summary') or ''}\n\n引用：\n" + "\n".join(f"- {c.get('title') or ''} {c.get('url')}" for c in cites))
-    rows = wc.list(15, all_status=True)
-    if not rows:
-        return "還沒有網路搜尋紀錄。"
-    out = []
-    for r in rows:
-        tag = {"done": "✅", "denied": "⛔", "failed": "❌"}.get(r["status"], "?")
-        extra = f"US${r['cost_usd'] or 0:.3f} 重用{r['hits'] or 0}" if r["status"] == "done" else (r.get("deny_reason") or "")
-        out.append(f"{tag} #{r['id']} {r['ts'][:10]} {r['query'][:40]}  {extra}")
-    return "\n".join(out) + "\n\nweb show ID 看完整內容"
-
-
-def cmd_cost(args: argparse.Namespace) -> None:
-    with Store() as store:
-        print(cost_text(store))
-
-
-def cmd_web(args: argparse.Namespace) -> None:
-    from .tools import Tools
-    if args.web_cmd == "list":
-        with Store() as store:
-            print(web_text(store))
-    elif args.web_cmd == "show":
-        with Store() as store:
-            print(web_text(store, str(args.id)))
-    elif args.web_cmd == "search":
-        with Store() as store:
-            r = Tools(store).search_web(args.query, reason=args.reason or "手動查詢", ignore_cache=args.ignore_cache)
-        print(json.dumps(r, ensure_ascii=False, indent=1, default=str))
-
-
-def cmd_chat(args: argparse.Namespace) -> None:
-    from .coach import OpenAILLM, run_cli_chat
-    llm = OpenAILLM(model=args.model)
-    extract = OpenAILLM(model=config.OPENAI_EXTRACT_MODEL) if config.OPENAI_EXTRACT_MODEL else None
-    mode = args.router or config.OPENAI_ROUTER
-    deep = OpenAILLM(model=args.deep_model or config.OPENAI_DEEP_MODEL) if (args.deep_model or config.OPENAI_DEEP_MODEL) and mode != "simple" else None
-    with Store() as store:
-        aid = None if args.activity_id in (None, "latest") else int(args.activity_id)
-        cont = None
-        if args.cont is not None:
-            if args.cont == "last":
-                row = store.conn.execute("SELECT id FROM conversations ORDER BY id DESC LIMIT 1").fetchone()
-                if not row:
-                    raise SystemExit("還沒有任何對話可以接續")
-                cont = int(row[0])
-            else:
-                cont = int(args.cont)
-        run_cli_chat(store, llm, aid, include_weather=not args.no_weather, extract_llm=extract, continue_from=cont,
-                     deep_llm=deep, mode=mode)
-
-
-def cmd_tool(args: argparse.Namespace) -> None:
-    """直接呼叫某個 AI 工具，看 AI 會拿到什麼。例：tool get_health_status '{"day":"2026-10-18"}'"""
-    from .tools import TOOL_SPECS, Tools
-    if args.name == "list":
-        for t in TOOL_SPECS:
-            f = t["function"]
-            print(f"{f['name']:<26} {f['description'][:80]}")
-        return
-    kwargs = json.loads(args.args) if args.args else {}
-    with Store() as store:
-        t = Tools(store)
-        result = t.preflight(**kwargs) if args.name == "preflight" else t.call(args.name, **kwargs)
-    _print_json(result)
-
-
-def cmd_kb(args: argparse.Namespace) -> None:
-    from .knowledge import KB_DB, KB_MANIFEST, TOPICS, Embedder, KnowledgeBase, build, build_from_manifest, export_pack, import_pack, write_manifest
-    if args.kb_cmd == "download":        # 不先開 KnowledgeBase（會建空檔）
-        r = import_pack(args.source, force=args.force, sha256=args.sha256)
-        st = r.pop("stats")
-        r.update({"papers": st["papers"], "with_fulltext": st["with_fulltext"], "chunks": st["chunks"], "embedded": st["embedded"]})
-        _print_json(r)
-        return
-    if args.kb_cmd == "export":
-        _print_json(export_pack(KB_DB, args.out, fp16=not args.fp32))
-        return
-    kb = KnowledgeBase()
-    try:
-        if args.kb_cmd == "topics":
-            for k, v in TOPICS.items():
-                print(f"{k:<20} {v['label']}")
-        elif args.kb_cmd == "build":
-            if args.manifest is not None:
-                r = build_from_manifest(kb, args.manifest or KB_MANIFEST, fulltext=not args.no_fulltext, embed=not args.no_embed,
-                                        retry_errors=args.retry_errors)
-            else:
-                topics = args.topics.split(",") if args.topics else ([] if args.retry_errors else None)   # 只給 --retry-errors 就不重搜
-                r = build(kb, topics, per_topic_hq=args.hq, per_topic_general=args.general, since=args.since,
-                          fulltext=not args.no_fulltext, embed=not args.no_embed, retry_errors=args.retry_errors)
-            _print_json(r)
-        elif args.kb_cmd == "manifest":
-            n = write_manifest(kb, args.out or KB_MANIFEST)
-            print(f"寫入 {n} 篇 → {args.out or KB_MANIFEST}")
-        elif args.kb_cmd == "embed":
-            print("embedded:", kb.embed_missing(Embedder()))
-        elif args.kb_cmd == "search":
-            emb = Embedder() if not args.bm25_only else None
-            for h in kb.search(args.query, k=args.k, topic=args.topic, embedder=emb):
-                print(f"\n[{h['citation']}]  PMID {h['pmid']}  {', '.join(h['pub_types'][:2])}\n{h['title']}\n  ({h['section']}) {h['text'][:400].replace(chr(10), ' ')}...")
-        elif args.kb_cmd == "stats":
-            _print_json(kb.stats())
-    finally:
-        kb.close()
-
-
 def cmd_stats(args: argparse.Namespace) -> None:
     with Store() as store:
         _print_json({"counts": store.counts(), "weekly_load": store.weekly_load(date.today(), args.weeks)})
@@ -372,7 +214,7 @@ def cmd_stats(args: argparse.Namespace) -> None:
 # ---------- parser ----------
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="garmin_coach", description="Garmin AI 教練資料層")
+    p = argparse.ArgumentParser(prog="garmin_coach", description="Garmin 訓練資料同步與報告（給 ChatGPT 等 AI 讀）")
     p.add_argument("-v", "--verbose", action="store_true")
     sp = p.add_subparsers(dest="cmd", required=True)
 
@@ -416,15 +258,7 @@ def build_parser() -> argparse.ArgumentParser:
     lg.add_argument("--notes")
     lg.set_defaults(fn=cmd_log)
 
-    b = sp.add_parser("brief", help="產生訓練後整理包（丟給 AI 用）")
-    b.add_argument("activity_id", nargs="?", default="latest")
-    b.add_argument("--json", action="store_true")
-    b.add_argument("--trend-days", type=int, default=7)
-    b.add_argument("--out", help="輸出檔案路徑")
-    b.add_argument("--save", action="store_true", help="存到 briefs/<id>.md")
-    b.set_defaults(fn=cmd_brief)
-
-    rp = sp.add_parser("report", help="給 ChatGPT 讀的訓練報告（單次 / 年度總結 / 標誌性紀錄；Markdown + CSV），寫到 REPORT_DIR（可指向 Dropbox）")
+    rp = sp.add_parser("report", help="給 ChatGPT 讀的訓練報告（單次 / 年度總結 / 標誌性紀錄；Markdown + CSV），寫到 REPORT_DIR（Dropbox / Google Drive 同步資料夾）")
     rsp = rp.add_subparsers(dest="report_cmd", required=True)
     rs = rsp.add_parser("session", help="單次訓練完整報告（預設最近一次）")
     rs.add_argument("activity_id", nargs="?", default="latest"); rs.add_argument("--step", type=int, help="逐秒表間距（秒），預設依時長自動")
@@ -461,57 +295,6 @@ def build_parser() -> argparse.ArgumentParser:
     ia = isp.add_parser("add"); ia.add_argument("term"); ia.add_argument("--definition"); ia.add_argument("--notes")
     isp.add_parser("list")
     c.set_defaults(fn=cmd_context)
-
-    ch = sp.add_parser("chat", help="與 AI 教練對話（需 OPENAI_API_KEY）")
-    ch.add_argument("activity_id", nargs="?", default="latest")
-    ch.add_argument("--model", help="簡單問題用的模型（預設 OPENAI_MODEL）")
-    ch.add_argument("--deep-model", help="深入問題用的模型（預設 OPENAI_DEEP_MODEL）")
-    ch.add_argument("--router", choices=["auto", "simple", "deep"], help="auto 分流 / simple 全用 --model / deep 全用 --deep-model")
-    ch.add_argument("--no-weather", action="store_true")
-    ch.add_argument("--continue", dest="cont", nargs="?", const="last", metavar="ID",
-                    help="接續之前的對話（不給 ID 就接最後一段）")
-    ch.set_defaults(fn=cmd_chat)
-
-    co = sp.add_parser("cost", help="今天/本月 OpenAI 對話費用（llm_calls）")
-    co.set_defaults(fn=cmd_cost)
-
-    wb = sp.add_parser("web", help="網路搜尋紀錄/快取（web list | web show ID | web search \"...\" --reason ...）")
-    wsp = wb.add_subparsers(dest="web_cmd", required=True)
-    wsp.add_parser("list")
-    wsh = wsp.add_parser("show"); wsh.add_argument("id", type=int)
-    wse = wsp.add_parser("search", help="走完整閘門（快取→知識庫→上限）後才真的上網，會寫進真實資料庫")
-    wse.add_argument("query"); wse.add_argument("--reason"); wse.add_argument("--ignore-cache", action="store_true")
-    wb.set_defaults(fn=cmd_web)
-
-    tl = sp.add_parser("tool", help="直接呼叫 AI 工具看結果（tool list 列出全部；tool preflight 看訓練前資料包）")
-    tl.add_argument("name")
-    tl.add_argument("args", nargs="?", help="JSON 參數")
-    tl.set_defaults(fn=cmd_tool)
-
-    kb = sp.add_parser("kb", help="背景知識庫（論文 RAG）")
-    ksp = kb.add_subparsers(dest="kb_cmd", required=True)
-    ksp.add_parser("topics")
-    kbld = ksp.add_parser("build"); kbld.add_argument("--topics", help="逗號分隔，預設全部")
-    kbld.add_argument("--hq", type=int, default=120, help="每主題高品質（回顧/統合/RCT）篇數")
-    kbld.add_argument("--general", type=int, default=60, help="每主題一般篇數")
-    kbld.add_argument("--since", type=int, default=2016)
-    kbld.add_argument("--no-fulltext", action="store_true"); kbld.add_argument("--no-embed", action="store_true")
-    kbld.add_argument("--retry-errors", action="store_true", help="重試之前抓全文失敗（500）的論文")
-    kbld.add_argument("--manifest", nargs="?", const="", metavar="TSV", help="照論文清單抓同一批論文（預設 kb/papers.tsv），不重搜 PubMed")
-    kdl = ksp.add_parser("download", help="下載預建知識庫（GitHub Release 的 knowledge.db.xz）並安裝到 data/")
-    kdl.add_argument("source", nargs="?", help="網址或本機 .xz 檔；預設 KB_PACK_URL")
-    kdl.add_argument("--force", action="store_true", help="覆蓋已有論文的知識庫")
-    kdl.add_argument("--sha256", help="期望的 sha256（預設來源用 KB_PACK_SHA256；其他來源看網址旁的 .sha256）")
-    kex = ksp.add_parser("export", help="把知識庫打包成 knowledge.db.xz（+ .sha256）供發布")
-    kex.add_argument("--out", help="輸出檔，預設 data/export/knowledge.db.xz")
-    kex.add_argument("--fp32", action="store_true", help="向量保留 float32（預設轉 float16，檔案小一半）")
-    kmf = ksp.add_parser("manifest", help="把論文清單寫成 kb/papers.tsv（進 git）")
-    kmf.add_argument("--out")
-    ksp.add_parser("embed")
-    ks = ksp.add_parser("search"); ks.add_argument("query"); ks.add_argument("-k", type=int, default=5)
-    ks.add_argument("--topic"); ks.add_argument("--bm25-only", action="store_true")
-    ksp.add_parser("stats")
-    kb.set_defaults(fn=cmd_kb)
 
     st = sp.add_parser("stats", help="資料庫統計與週負荷")
     st.add_argument("--weeks", type=int, default=6)
